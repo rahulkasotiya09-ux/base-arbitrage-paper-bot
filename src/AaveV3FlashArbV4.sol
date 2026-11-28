@@ -164,6 +164,12 @@ contract AaveV3FlashArbV4 is IUnlockCallback {
         int24 tickSpacing;
     }
 
+    struct RouterConfig {
+        address router;
+        address factory;
+        uint8 kind; // 1=V2, 2=V3, 4=Aerodrome, 5=Slipstream; V4 PoolManager is constructor-registered.
+    }
+
     struct RouteV4 {
         address intermediateToken;
         address buyRouter;
@@ -212,6 +218,43 @@ contract AaveV3FlashArbV4 is IUnlockCallback {
         poolManager = IV4PoolManager(poolManagerAddress);
         approvedRouter[poolManagerAddress] = true;
         routerType[poolManagerAddress] = 3;
+    }
+
+    /// @notice Atomically configures an initial token/router allowlist in one owner transaction.
+    /// @dev Router kinds: 1=V2, 2=V3, 4=Aerodrome, 5=Slipstream. V4 is registered by the constructor.
+    function configureBatch(
+        address[] calldata tokens,
+        RouterConfig[] calldata routers
+    ) external onlyOwner whenIdle {
+        require(tokens.length <= 32 && routers.length <= 16, "BATCH_TOO_LARGE");
+        for (uint256 i; i < tokens.length; ++i) {
+            address token = tokens[i];
+            require(token != address(0) && token.code.length > 0, "BAD_TOKEN");
+            approvedToken[token] = true;
+            emit TokenApproval(token, true);
+        }
+        for (uint256 i; i < routers.length; ++i) {
+            RouterConfig calldata item = routers[i];
+            address router = item.router;
+            address factory = item.factory;
+            require(router != address(0) && router != address(poolManager) && router.code.length > 0, "BAD_ROUTER");
+            require(factory != address(0) && factory.code.length > 0, "BAD_FACTORY");
+            if (item.kind == 1) {
+                require(IV2Router(router).factory() == factory, "BAD_V2_FACTORY");
+            } else if (item.kind == 2) {
+                // V3 factory is validated by code presence; pool existence is checked per route.
+            } else if (item.kind == 4) {
+                require(IAerodromeRouter(router).defaultFactory() == factory, "BAD_AERO_FACTORY");
+            } else if (item.kind == 5) {
+                require(ISlipstreamRouter(router).factory() == factory, "BAD_SLIP_FACTORY");
+            } else {
+                revert("BAD_ROUTER_KIND");
+            }
+            approvedRouter[router] = true;
+            routerFactory[router] = factory;
+            routerType[router] = item.kind;
+            emit RouterApproval(router, true);
+        }
     }
 
     function setToken(address token, bool approved) external onlyOwner whenIdle {
