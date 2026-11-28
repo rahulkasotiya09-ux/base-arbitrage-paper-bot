@@ -28,7 +28,7 @@ jobs:
       - name: Checkout reviewed deployment source
         uses: actions/checkout@v4
         with:
-          ref: 98d81a8fc90c99cc20af63f7d27d702cb1b9a495
+          ref: main
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
