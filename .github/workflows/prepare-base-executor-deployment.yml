@@ -17,7 +17,7 @@ jobs:
       - name: Checkout deployment source
         uses: actions/checkout@v4
         with:
-          ref: dev/flashloan-bot-build
+          ref: main
 
       - name: Set up Node for bot validation
         uses: actions/setup-node@v4
@@ -69,4 +69,4 @@ jobs:
           path: broadcast/
           retention-days: 14
 
-# Deployment script source is checked out from dev/flashloan-bot-build.
+# Deployment script source is checked out from main.
