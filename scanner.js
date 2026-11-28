@@ -455,7 +455,16 @@ async function main() {
             reasons.push("deployed_executor_router_type_mismatch");
         } else if (!v4ExecutionEnabled) reasons.push("v4_execution_disabled");
       } catch (error) {
+        const detail = String(error?.shortMessage ?? error?.reason ?? error?.message ?? error)
+          .replace(/\s+/g, " ").slice(0, 220);
+        const code = error?.code ? String(error.code).slice(0, 40) : "unknown";
         reasons.push("executor_preflight_rpc_or_abi_error");
+        compatibilityRejectionSamples.push({
+          venue: venue.name,
+          router: venue.router,
+          errorCode: code,
+          error: detail
+        });
       }
       executionVenueStatus.set(venue.name, reasons);
     }
