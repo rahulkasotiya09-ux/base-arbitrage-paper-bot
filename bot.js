@@ -20,7 +20,8 @@ function run(script, label, args = []) {
 
 async function cycle() {
   const started = Date.now();
-  console.log(`\n[FlashArb] Scan started ${new Date().toISOString()}`);
+  console.log(`\n[FlashArb] Bot cycle started ${new Date().toISOString()}`);
+  run("new-token-discovery.js", "Token discovery");
   run("scanner.js", "Scanner");
   if (hasExecutor) {
     console.log(live ? "[FlashArb] LIVE MODE: executor will re-quote, estimate, simulate, then broadcast only if every guard passes." : "[FlashArb] Simulation mode: no transaction will be sent.");
