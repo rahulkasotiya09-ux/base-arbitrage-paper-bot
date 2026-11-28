@@ -26,9 +26,12 @@ contract MetaMaskBaseDeployer {
     address internal constant SLIPSTREAM_FACTORY = 0x5e7BB104d84c7CB9B682AaC2F3d509f5F406809A;
     address internal constant V4_POOL_MANAGER = 0x498581fF718922c3f8e6A244956aF099B2652b2b;
 
+    address public immutable executorAddress;
+
     event ExecutorDeployed(address indexed executor, address indexed owner);
 
-    function deploy() external returns (address executorAddress) {
+    /// @dev Deploying this helper itself deploys and configures the executor in the same wallet transaction.
+    constructor() {
         AaveV3FlashArbV4 executor = new AaveV3FlashArbV4(
             AAVE_PROVIDER, address(this), WETH, V4_POOL_MANAGER
         );
