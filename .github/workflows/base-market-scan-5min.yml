@@ -5,6 +5,13 @@ on:
   schedule:
     - cron: '*/5 * * * *'
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'scanner.js'
+      - 'executor.js'
+      - 'config.json'
+      - '.github/workflows/base-market-scan-5min.yml'
 
 permissions:
   contents: read
