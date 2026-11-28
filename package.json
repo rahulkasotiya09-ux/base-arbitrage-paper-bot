@@ -1,14 +1,20 @@
 {
-  "name": "flasharb-opportunity-scanner",
-  "version": "1.0.0",
+  "name": "base-arbitrage-trading-bot",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
   "scripts": {
-    "scan": "node scanner.js",
-    "check": ""
+    "start": "node bot.js",
+    "check": "node --check token-security.js && node --check new-token-discovery.js && node --check scanner.js && node --check executor.js && node --check bot.js"
   },
   "dependencies": {
     "dotenv": "^16.4.7",
-    "ethers": "^6.13.5"
+    "ethers": "^6.13.5",
+    "permissionless": "^0.5.2",
+    "solc": "0.8.39",
+    "viem": "^2.58.6"
+  },
+  "overrides": {
+    "tmp": "0.2.7"
   }
 }
