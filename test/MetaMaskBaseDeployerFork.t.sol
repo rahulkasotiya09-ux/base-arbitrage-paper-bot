@@ -38,7 +38,7 @@ contract MetaMaskBaseDeployerForkTest is Test {
     address constant V4_POOL_MANAGER = 0x498581fF718922c3f8e6A244956aF099B2652b2b;
 
     function _deployHelper() internal returns (address helper) {
-        bytes memory creationCode = vm.getCode("script/MetaMaskBaseDeployer.sol:MetaMaskBaseDeployer");
+        bytes memory creationCode = vm.getCode("MetaMaskBaseDeployer.sol:MetaMaskBaseDeployer");
         assembly {
             helper := create(0, add(creationCode, 0x20), mload(creationCode))
         }
