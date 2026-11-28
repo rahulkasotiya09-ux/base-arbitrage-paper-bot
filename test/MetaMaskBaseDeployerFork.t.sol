@@ -2,7 +2,9 @@
 pragma solidity ^0.8.24;
 
 import "forge-std/Test.sol";
-import "../script/MetaMaskBaseDeployer.sol";
+interface IMetaMaskBaseDeployer {
+    function executorAddress() external view returns (address);
+}
 
 interface IDeployedArbExecutor {
     function owner() external view returns (address);
@@ -35,11 +37,19 @@ contract MetaMaskBaseDeployerForkTest is Test {
     address constant SLIPSTREAM_FACTORY = 0x5e7BB104d84c7CB9B682AaC2F3d509f5F406809A;
     address constant V4_POOL_MANAGER = 0x498581fF718922c3f8e6A244956aF099B2652b2b;
 
+    function _deployHelper() internal returns (address helper) {
+        bytes memory creationCode = vm.getCode("script/MetaMaskBaseDeployer.sol:MetaMaskBaseDeployer");
+        assembly {
+            helper := create(0, add(creationCode, 0x20), mload(creationCode))
+        }
+        require(helper != address(0), "HELPER_DEPLOYMENT_FAILED");
+    }
+
     function testForkDeploysExecutorAndHandsOwnershipToCallingWallet() public {
         vm.createSelectFork(vm.envString("BASE_RPC_URL"));
 
-        MetaMaskBaseDeployer deployer = new MetaMaskBaseDeployer();
-        IDeployedArbExecutor executor = IDeployedArbExecutor(deployer.executorAddress());
+        address helper = _deployHelper();
+        IDeployedArbExecutor executor = IDeployedArbExecutor(IMetaMaskBaseDeployer(helper).executorAddress());
 
         assertTrue(address(executor).code.length > 0, "EXECUTOR_NOT_DEPLOYED");
         assertEq(executor.owner(), address(this), "OWNER_HANDOFF_FAILED");
@@ -66,8 +76,8 @@ contract MetaMaskBaseDeployerForkTest is Test {
     function testForkDeployedExecutorRejectsNonOwnerConfiguration() public {
         vm.createSelectFork(vm.envString("BASE_RPC_URL"));
 
-        MetaMaskBaseDeployer deployer = new MetaMaskBaseDeployer();
-        IDeployedArbExecutor executor = IDeployedArbExecutor(deployer.executorAddress());
+        address helper = _deployHelper();
+        IDeployedArbExecutor executor = IDeployedArbExecutor(IMetaMaskBaseDeployer(helper).executorAddress());
 
         vm.prank(address(0xBEEF));
         vm.expectRevert(bytes("NOT_OWNER"));
