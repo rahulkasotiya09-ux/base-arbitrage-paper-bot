@@ -25,21 +25,15 @@ This procedure does not use or request a wallet private key. The wallet signs th
 
 ## Configure after deployment
 
-The constructor registers the V4 PoolManager. The new `configureBatch(tokens, routers)` owner function configures all initial tokens and supported non-V4 routers atomically in **one** transaction. Its router tuple format is `(address router, address factory, uint8 kind)`, where kind is 1=V2, 2=V3, 4=Aerodrome, and 5=Slipstream. V4 kind 3 is already registered by the constructor and must not be passed.
+The constructor registers the V4 PoolManager only. Configure the tokens and routers using the owner-only setters below. Each call is a separate on-chain transaction and requires a MetaMask signature. Confirm every address carefully.
 
-Use this exact initial Base configuration in Remix (the router argument is an array of five tuples):
+- `setToken(token, true)` for WETH `0x4200000000000000000000000000000000000006`, USDC `0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913`, cbETH `0x2Ae3F1Ec7F1F5012CFEab0185bfc7aa3cf0DEc22`, weETH `0x04C0599Ae5A44757c0af6F9eC3b93da8976c150A`, wstETH `0xc1CBa3fCea344f92D9239c08C0568f6F2F0ee452`, GHO `0x6Bb7a212910682DCFdbd5BCBb3e28FB4E8da10Ee`, AERO `0x940181a94A35A4569E4529A3CDfB74e38FD98631`, and cbBTC `0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf`.
+- `setRouter(router, true)` for Uniswap V2 `0x4752ba5DBc23f44D87826276BF6Fd6b1C372aD24` and BaseSwap V2 `0x327Df1E6de05895d2ab08513aaDD9313Fe505d86`.
+- `setV3Router(router, factory, true)` for Uniswap V3 router `0x2626664c2603336E57B271c5C0b26F421741e481`, factory `0x33128a8fC17869897dcE68Ed026d694621f6FDfD`.
+- `setAerodromeRouter(router, factory, true)` for router `0xcF77a3Ba9A5CA399B7c97c74d54e5b1Beb874E43`, factory `0x420DD381b31aEf6683db6B902084cB0FFECe40Da`.
+- `setSlipstreamRouter(router, factory, true)` for router `0xBE6D8f0d05cC4be24d5167a3eF062215bE6D18a5`, factory `0x5e7BB104d84c7CB9B682AaC2F3d509f5F406809A`.
 
-- Tokens: WETH `0x4200000000000000000000000000000000000006`; USDC `0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913`; cbETH `0x2Ae3F1Ec7F1F5012CFEab0185bfc7aa3cf0DEc22`; weETH `0x04C0599Ae5A44757c0af6F9eC3b93da8976c150A`; wstETH `0xc1CBa3fCea344f92D9239c08C0568f6F2F0ee452`; GHO `0x6Bb7a212910682DCFdbd5BCBb3e28FB4E8da10Ee`; AERO `0x940181a94A35A4569E4529A3CDfB74e38FD98631`; cbBTC `0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf`.
-- Router tuples:
-  - Uniswap V2: router `0x4752ba5DBc23f44D87826276BF6Fd6b1C372aD24`, factory `0x...` (use the router's on-chain `factory()` result), kind `1`.
-  - BaseSwap V2: router `0x327Df1E6de05895d2ab08513aaDD9313Fe505d86`, factory `0x...` (use the router's on-chain `factory()` result), kind `1`.
-  - Uniswap V3: router `0x2626664c2603336E57B271c5C0b26F421741e481`, factory `0x33128a8fC17869897dcE68Ed026d694621f6FDfD`, kind `2`.
-  - Aerodrome: router `0xcF77a3Ba9A5CA399B7c97c74d54e5b1Beb874E43`, factory `0x420DD381b31aEf6683db6B902084cB0FFECe40Da`, kind `4`.
-  - Slipstream: router `0xBE6D8f0d05cC4be24d5167a3eF062215bE6D18a5`, factory `0x5e7BB104d84c7CB9B682AaC2F3d509f5F406809A`, kind `5`.
-
-For the two V2 factory values, read `factory()` from each router in Remix before submitting; do not guess them. The batch is atomic: if any address or router/factory validation fails, the entire configuration reverts. The contract caps a batch at 32 tokens and 16 routers.
-
-After configuration, verify every allowlist entry, the router type/factory values, owner, Aave pool, and deployed runtime code on BaseScan. Batch configuration reduces the many separate setup transactions to one; it does not make the executor audited or ready for live trading.
+For each V2 router, obtain its factory by reading the router's on-chain `factory()` result in Remix. Verify the deployed address, runtime code, owner, Aave pool, token allowlist, and router allowlist on BaseScan before updating production configuration.
 
 ## Production remains guarded
 
