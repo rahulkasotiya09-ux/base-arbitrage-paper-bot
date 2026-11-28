@@ -2,7 +2,7 @@ name: Main branch contract and bot checks
 
 on:
   push:
-    branches: [main]
+    branches: [main, "safety/**"]
     paths:
       - "src/**"
       - "script/**"
@@ -33,7 +33,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # Test the proposed PR commit, not the current main branch.
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-node@v4
         with:
