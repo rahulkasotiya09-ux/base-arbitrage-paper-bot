@@ -12,6 +12,7 @@ interface IDeployedArbExecutor {
     function approvedRouter(address router) external view returns (bool);
     function routerFactory(address router) external view returns (address);
     function routerType(address router) external view returns (uint8);
+    function transferOwnership(address newOwner) external;
 }
 
 contract MetaMaskBaseDeployerForkTest is Test {
@@ -70,10 +71,6 @@ contract MetaMaskBaseDeployerForkTest is Test {
 
         vm.prank(address(0xBEEF));
         vm.expectRevert(bytes("NOT_OWNER"));
-        // Attempt to hand ownership away from an unauthorized account.
-        (bool ok, ) = address(executor).call(
-            abi.encodeWithSignature("transferOwnership(address)", address(0xCAFE))
-        );
-        ok;
+        executor.transferOwnership(address(0xCAFE));
     }
 }
