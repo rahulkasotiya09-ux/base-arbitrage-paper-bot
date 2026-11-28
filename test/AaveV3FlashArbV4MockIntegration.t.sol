@@ -50,15 +50,16 @@ contract V4MockProvider {
     function getPool() external view returns (address) { return pool; }
 }
 
-contract V4MockPoolManager {
+contract V4MockPoolManagerSettlement {
     mapping(address => uint256) private syncedBalance;
+    address private syncedCurrency;
 
     function unlock(bytes calldata data) external returns (bytes memory) {
         return IUnlockCallback(msg.sender).unlockCallback(data);
     }
 
     function swap(
-        IV4PoolManager.PoolKey memory key,
+        IV4PoolManager.PoolKey memory,
         IV4PoolManager.SwapParams memory params,
         bytes calldata
     ) external pure returns (int256) {
@@ -73,33 +74,20 @@ contract V4MockPoolManager {
             d0 = int128(int256(amountOut));
             d1 = -int128(int256(amountIn));
         }
-        key; // Pool key is accepted to mirror the PoolManager interface.
         return (int256(d0) << 128) | int256(uint256(uint128(d1)));
     }
 
     function sync(address currency) external {
+        syncedCurrency = currency;
         syncedBalance[currency] = V4MockToken(currency).balanceOf(address(this));
     }
 
     function settle() external payable returns (uint256 paid) {
-        // In this ERC20-only mock, the executor transfers the input after sync.
-        // The most recently synced currency is resolved by the test's single active swap.
-        return 0;
+        paid = V4MockToken(syncedCurrency).balanceOf(address(this)) - syncedBalance[syncedCurrency];
     }
 
     function take(address currency, address to, uint256 amount) external {
         require(V4MockToken(currency).transfer(to, amount), "TAKE");
-    }
-}
-
-contract V4MockPoolManagerSettlement is V4MockPoolManager {
-    address private syncedCurrency;
-    function sync(address currency) external {
-        syncedCurrency = currency;
-        syncedBalance[currency] = V4MockToken(currency).balanceOf(address(this));
-    }
-    function settle() external payable returns (uint256 paid) {
-        paid = V4MockToken(syncedCurrency).balanceOf(address(this)) - syncedBalance[syncedCurrency];
     }
 }
 
