@@ -680,98 +680,7 @@ async function main() {
     }
   });
 
-  // Bounded three-hop discovery: WETH -> token A -> token B -> WETH.
-  // These candidates are discovery-only; the deployed executor remains two-hop.
-  // Three-hop discovery must start from established configured assets, not
-  // newly discovered watchlist tokens whose reported USD liquidity does not
-  // prove that a pool exists on any of our configured venues. The two-hop scan
-  // still evaluates all discovered tokens independently.
-  const tripleTokens = Object.entries(cfg.tokens)
-    .filter(([name, token]) => name !== "WETH" && token.address.toLowerCase() !== cfg.tokens.WETH.address.toLowerCase())
-    .slice(0, 3);
-  const tripleVenues = scanVenues.filter(v => ["v2", "v3", "v4", "aerodrome", "slipstream"].includes(v.type));
-  const tripleTasks = [];
-  const tripleReserveBalance = await new ethers.Contract(
-    cfg.tokens.WETH.address, AAVE_RESERVE_ABI, provider
-  ).balanceOf(poolAddress, { blockTag: block });
-  const tripleReserveWeth = ethers.formatUnits(tripleReserveBalance, cfg.tokens.WETH.decimals);
-  // Scale discovery sizes to the actual Aave WETH liquidity. Previously the
-  // hard-coded 0.001/0.01 WETH sizes silently skipped every route when reserve
-  // liquidity was below 0.001 WETH.
-  const reserveEligibleTripleAmounts = ["0.00001", "0.0001", "0.001", "0.01"]
-    .filter(amount => parse(amount, cfg.tokens.WETH.decimals) <= tripleReserveBalance);
-  const tripleSampleAmounts = reserveEligibleTripleAmounts.length > 2
-    ? [reserveEligibleTripleAmounts[0], reserveEligibleTripleAmounts[reserveEligibleTripleAmounts.length - 1]]
-    : reserveEligibleTripleAmounts;
-  stats.threeHopReserveWeth = tripleReserveWeth;
-  stats.threeHopSampleAmounts = tripleSampleAmounts;
-  stats.threeHopTokenCount = tripleTokens.length;
-  stats.threeHopTokenSymbols = tripleTokens.map(([name]) => name);
-  stats.threeHopVenueCount = tripleVenues.length;
-  stats.threeHopSkipReason = tripleSampleAmounts.length === 0 ? "Aave WETH reserve below 0.00001 WETH" :
-    tripleTokens.length < 2 ? "Fewer than two eligible intermediate tokens" :
-    tripleVenues.length < 3 ? "Fewer than three distinct supported venues" : null;
-  for (const [firstName, firstToken] of tripleTokens) {
-    for (const [secondName, secondToken] of tripleTokens) {
-      if (firstName === secondName || firstToken.address.toLowerCase() === secondToken.address.toLowerCase()) continue;
-      for (const amountText of tripleSampleAmounts) {
-        const amountIn = parse(amountText, cfg.tokens.WETH.decimals);
-        for (const firstVenue of tripleVenues)
-          for (const secondVenue of tripleVenues)
-            for (const thirdVenue of tripleVenues) {
-              if (new Set([firstVenue.name, secondVenue.name, thirdVenue.name]).size !== 3) continue;
-              for (const firstFee of feeOptions(firstVenue))
-                for (const secondFee of feeOptions(secondVenue))
-                  for (const thirdFee of feeOptions(thirdVenue)) {
-                    tripleTasks.push({ firstName, firstToken, secondName, secondToken, amountText, amountIn,
-                      firstVenue, secondVenue, thirdVenue, firstFee, secondFee, thirdFee });
-                  }
-            }
-      }
-    }
-  }
-  stats.threeHopRoutesAttempted = tripleTasks.length;
-  stats.threeHopQuoteCalls = 0;
-  stats.threeHopQuoteFailures = 0;
-  await runBounded(tripleTasks, SCAN_CONCURRENCY, async task => {
-    const { firstName, firstToken, secondName, secondToken, amountText, amountIn,
-      firstVenue, secondVenue, thirdVenue, firstFee, secondFee, thirdFee } = task;
-    stats.threeHopQuoteCalls++;
-    const firstOut = await cachedQuote(firstVenue, cfg.tokens.WETH, firstToken, amountIn, firstFee, block);
-    if (firstOut === null || firstOut <= 0n) { stats.threeHopQuoteFailures++; return; }
-    stats.threeHopQuoteCalls++;
-    const secondOut = await cachedQuote(secondVenue, firstToken, secondToken, firstOut, secondFee, block);
-    if (secondOut === null || secondOut <= 0n) { stats.threeHopQuoteFailures++; return; }
-    stats.threeHopQuoteCalls++;
-    const finalOut = await cachedQuote(thirdVenue, secondToken, cfg.tokens.WETH, secondOut, thirdFee, block);
-    if (finalOut === null || finalOut <= 0n) { stats.threeHopQuoteFailures++; return; }
-    const premium = amountIn * premiumBps / 10000n;
-    const owed = amountIn + premium;
-    if (finalOut <= owed) { stats.rejectedBeforeGas++; return; }
-    const gross = finalOut - owed;
-    stats.threeHopGrossPositive = (stats.threeHopGrossPositive ?? 0) + 1;
-    stats.grossPositiveThreeHop++;
-    discoveryOnlyRows.push({
-      block, base: "WETH", routeHops: 3,
-      route: ["WETH", firstName, secondName, "WETH"],
-      intermediates: [
-        { symbol: firstName, address: firstToken.address, decimals: firstToken.decimals },
-        { symbol: secondName, address: secondToken.address, decimals: secondToken.decimals }
-      ],
-      amountIn: amountText,
-      venues: [firstVenue.name, secondVenue.name, thirdVenue.name],
-      fees: [firstFee, secondFee, thirdFee],
-      grossSurplusAfterFlashPremium: ethers.formatUnits(gross, 18),
-      estimatedNetProfit: null,
-      feeEstimateStatus: "not_estimated_executor_unsupported",
-      gasAdjusted: false,
-      l1DataFeeIncluded: false,
-      executorCompatible: false,
-      executionStatus: "discovery_only",
-      compatibilityReasons: ["executor_supports_two_hops_only"],
-      note: "Three-hop route has positive gross surplus after flash-loan premium, but current deployed executor supports only two-hop execution. No attempt was made to encode or execute it."
-    });
-  });
+  // Only two-swap buy/sell routes are scanned for execution. Multi-hop routes are not discovered.
 
   rows.sort((a,b) => {
     const av = ethers.parseUnits(a.estimatedNetProfit, cfg.tokens[a.base].decimals);
@@ -792,15 +701,15 @@ async function main() {
   fs.writeFileSync("opportunities.json", JSON.stringify(output, null, 2));
   if (rows.length) {
     const top = rows.slice(0, 5).map(r =>
-      r.routeHops === 3 ? (r.route.join(" -> ") + " | " + r.amountIn + " WETH | indicative net: " + r.estimatedNetProfit) : (r.base + " " + r.amountIn + " | " + r.buyVenue + " -> " + r.sellVenue + " | estimated net: " + r.estimatedNetProfit)
+      r.base + " " + r.amountIn + " | " + r.buyVenue + " -> " + r.sellVenue + " | estimated net: " + r.estimatedNetProfit
     ).join("\n");
     await notifyTelegram(`FlashArb scanner: ${rows.length} candidate(s) at block ${block}\n\n${top}\n\nQuotes are indicative only. NOT EXECUTABLE / NOT GUARANTEED.`);
   }
   console.log(`Scanned block ${block}. ${rows.length} preliminary candidate(s) written to opportunities.json`);
   const executorCompatibleCount = rows.filter(r => r.executorCompatible).length;
   const discoveryOnlyCount = discoveryOnlyRows.length;
-  console.log(`Candidate status: ${executorCompatibleCount} executor-compatible pending validation; ${discoveryOnlyCount} discovery-only (unsupported venue combinations or three-hop routes).`);
-  for (const r of rows.slice(0, 20)) console.log(r.routeHops === 3 ? (r.route.join(" -> ") + " | " + r.amountIn + " WETH | net=" + r.estimatedNetProfit + " (discovery-only)") : (r.base + " " + r.amountIn + " | " + r.buyVenue + " -> " + r.sellVenue + " | net=" + r.estimatedNetProfit));
+  console.log(`Candidate status: ${executorCompatibleCount} two-swap executor-compatible pending validation; ${discoveryOnlyCount} two-swap discovery-only (unsupported venue combinations).`);
+  for (const r of rows.slice(0, 20)) console.log(r.base + " " + r.amountIn + " | " + r.buyVenue + " -> " + r.sellVenue + " | net=" + r.estimatedNetProfit);
   console.log("Scan diagnostics:", JSON.stringify({ ...stats, feeEstimateFailureKinds, feeEstimateFailureSamples,
     quoteFailureKinds, quoteVenueStats, quoteRetryStats, quoteEndpointStats,
     v4PreflightStats, quoteFailureSamples, quoteRpcEndpoints: quoteProviders.length }));
