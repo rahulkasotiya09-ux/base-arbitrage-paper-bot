@@ -86,7 +86,7 @@ interface IUnlockCallback {
 // @notice Two-hop V2/V3/V4/Aerodrome/Slipstream Aave flash-arbitrage receiver.
 /// @dev Still experimental: use only on a fork until independently audited.
 contract AaveV3FlashArbV4 is IUnlockCallback {
-    address public immutable owner;
+    address public owner;
     address public immutable wrappedNative;
     IAaveV3Pool public immutable pool;
     IV4PoolManager public immutable poolManager;
@@ -197,6 +197,12 @@ contract AaveV3FlashArbV4 is IUnlockCallback {
     modifier whenIdle() {
         require(!active, "ACTIVE");
         _;
+    }
+
+    /// @notice Allows the current owner to hand control to a new owner.
+    function transferOwnership(address newOwner) external onlyOwner whenIdle {
+        require(newOwner != address(0), "ZERO_OWNER");
+        owner = newOwner;
     }
 
     constructor(address addressesProvider, address ownerAddress, address wrappedNativeAddress, address poolManagerAddress) {
