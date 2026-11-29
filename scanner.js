@@ -794,6 +794,7 @@ async function main() {
     const gross = outC - task.amountIn - premium;
     if (gross <= scannerMinimumProfitWeth) return;
     threeHopStats.grossPositiveAfterFlashPremium++;
+    stats.grossPositiveThreeHop++;
     if (threeHopDiscoveryCandidates.length < 100) threeHopDiscoveryCandidates.push({
       block, routeHops: 3, route: ["WETH", task.nameA, task.nameB, "WETH"],
       amountIn: task.amountText,
@@ -807,7 +808,7 @@ async function main() {
     });
   });
 
-  // Only two-swap buy/sell routes are scanned for execution. Multi-hop routes are not discovered.
+  // Only two-swap buy/sell routes are eligible for executor consideration. Three-hop routes above remain report-only discovery.
 
   rows.sort((a,b) => {
     const av = ethers.parseUnits(a.estimatedNetProfit, cfg.tokens[a.base].decimals);
