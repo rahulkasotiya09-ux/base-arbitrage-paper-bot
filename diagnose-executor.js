@@ -22,6 +22,7 @@ const signatures = {
   approvedRouter: "approvedRouter(address)",
   routerFactory: "routerFactory(address)",
   routerType: "routerType(address)",
+  contractVersion: "contractVersion()",
   owner: "owner()",
   wrappedNative: "wrappedNative()",
   pool: "pool()"
@@ -36,7 +37,7 @@ async function rawCall(signature, args = []) {
 for (const [name, signature] of Object.entries(signatures).slice(3)) {
   try {
     const { data, result } = await rawCall(signature);
-    const type = name === "owner" || name === "wrappedNative" || name === "pool" ? "address" : "bool";
+    const type = name === "contractVersion" ? "uint256" : name === "owner" || name === "wrappedNative" || name === "pool" ? "address" : "bool";
     console.log(JSON.stringify({ diagnostic: "executor_getter", name, data, result, decoded: coder.decode([type], result)[0].toString() }));
   } catch (error) {
     console.log(JSON.stringify({ diagnostic: "executor_getter_error", name, error: String(error.shortMessage ?? error.message ?? error) }));
