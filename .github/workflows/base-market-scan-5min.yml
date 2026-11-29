@@ -78,7 +78,7 @@ jobs:
         run: forge test --fork-url "$BASE_RPC_URL" -vvv
 
   scan-and-execute:
-    if: always() && (github.event_name == 'schedule' || needs.validate.result == 'success')
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && (github.event_name == 'schedule' || needs.validate.result == 'success')
     needs: [validate]
     runs-on: ubuntu-latest
     timeout-minutes: 12
