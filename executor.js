@@ -151,7 +151,12 @@ async function main() {
   if (actualCodeHash.toLowerCase() !== process.env.EXECUTOR_CODE_HASH.toLowerCase()) {
     throw new Error("Deployed executor bytecode hash does not match the approved code hash");
   }
-  if (Number(await executor.contractVersion()) !== 2) throw new Error("Deployed executor version is outdated; refusing live execution");
+  let executorVersion = 0;
+  try { executorVersion = Number(await executor.contractVersion()); } catch { executorVersion = 1; }
+  if (executorVersion !== 2) {
+    console.log("Execution skipped: deployed executor is outdated. Deploy V2 before enabling live trades.");
+    return;
+  }
   if ((await executor.owner()).toLowerCase() !== wallet.address.toLowerCase()) {
     throw new Error("Wallet is not contract owner");
   }
