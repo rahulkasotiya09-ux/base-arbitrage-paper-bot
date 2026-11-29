@@ -190,6 +190,8 @@ contract AaveV3FlashArbV4 is IUnlockCallback {
     );
     event ProfitTransferred(address indexed asset, address indexed recipient, uint256 amount);
 
+    function contractVersion() external pure returns (uint256) { return 2; }
+
     modifier onlyOwner() {
         require(msg.sender == owner, "E21");
         _;
