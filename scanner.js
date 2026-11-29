@@ -460,12 +460,19 @@ async function main() {
         const detail = String(error?.shortMessage ?? error?.reason ?? error?.message ?? error)
           .replace(/\s+/g, " ").slice(0, 220);
         const code = error?.code ? String(error.code).slice(0, 40) : "unknown";
-        reasons.push("executor_preflight_rpc_or_abi_error");
+        // A failed read-only mapping getter is not proof that the router is
+        // unapproved. Defer this transient RPC/ABI read failure to the stronger
+        // exact executor estimateGas call below, which executes the real start*
+        // calldata against current chain state and fails closed on BAD_ROUTER,
+        // factory/type mismatches, token approvals, Aave repayment, or swap errors.
+        // Do not bypass executor validation: no candidate is written unless that
+        // exact on-chain simulation and full L1/L2 fee calculation succeed.
         compatibilityRejectionSamples.push({
           venue: venue.name,
           router: venue.router,
           errorCode: code,
-          error: detail
+          error: detail,
+          handling: "deferred_to_exact_executor_estimateGas"
         });
       }
       executionVenueStatus.set(venue.name, reasons);
