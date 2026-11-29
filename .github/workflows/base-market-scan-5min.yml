@@ -1,5 +1,4 @@
-
-name: Base market scan and guarded arbitrage executor (external 5-minute trigger)
+name: Base Arbitrage Bot - All in One
 
 on:
   schedule:
@@ -10,39 +9,86 @@ on:
     paths:
       - 'scanner.js'
       - 'executor.js'
+      - 'bot.js'
+      - 'token-security.js'
+      - 'new-token-discovery.js'
       - 'config.json'
+      - 'src/**'
+      - 'script/**'
+      - 'test/**'
+      - 'package.json'
+      - 'foundry.toml'
       - '.github/workflows/base-market-scan-5min.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'scanner.js'
+      - 'executor.js'
+      - 'bot.js'
+      - 'token-security.js'
+      - 'new-token-discovery.js'
+      - 'config.json'
+      - 'src/**'
+      - 'script/**'
+      - 'test/**'
+      - 'package.json'
+      - 'foundry.toml'
 
 permissions:
   contents: read
 
 concurrency:
-  group: base-market-scan-and-execution
+  group: base-arbitrage-all-in-one
   cancel-in-progress: false
 
 jobs:
+  validate:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout main source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Install bot dependencies
+        run: npm install --omit=dev --no-audit --no-fund
+      - name: Validate JavaScript
+        run: npm run check
+      - name: Set up Foundry
+        uses: foundry-rs/foundry-toolchain@v1
+      - name: Install forge-std
+        run: forge install foundry-rs/forge-std --no-git
+      - name: Compile contracts
+        run: forge build --sizes
+      - name: Run Base fork security tests
+        env:
+          BASE_RPC_URL: ${{ secrets.BASE_RPC_URL || 'https://mainnet.base.org' }}
+        run: forge test --fork-url "$BASE_RPC_URL" -vvv
+
   scan-and-execute:
+    if: always() && (github.event_name == 'schedule' || needs.validate.result == 'success')
+    needs: [validate]
     runs-on: ubuntu-latest
     timeout-minutes: 12
-
     steps:
       - name: Checkout bot source
         uses: actions/checkout@v4
         with:
           ref: main
-
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 20
-
       - name: Install dependencies
         run: npm install --omit=dev --no-audit --no-fund
-
       - name: Check JavaScript syntax
-        run: node --check token-security.js && node --check new-token-discovery.js && node --check scanner.js && node --check executor.js && node --check bot.js
-
-      - name: Scan and guarded live execution
+        run: npm run check
+      - name: Scan and guarded execution
         env:
           RPC_URL: ${{ secrets.BASE_RPC_URL || 'https://mainnet.base.org' }}
           EXECUTOR_ADDRESS: "0x97C13D5C5Defa62901558Ccb00CF8eE04A7CEb6F"
@@ -56,12 +102,11 @@ jobs:
           SLIPPAGE_BPS: "30"
           GAS_BUFFER_BPS: "20000"
         run: npm start
-
       - name: Upload scan results
         if: always() && hashFiles('opportunities.json') != ''
         uses: actions/upload-artifact@v4
         with:
-          name: base-market-scan-${{ github.run_id }}
+          name: base-arbitrage-scan-${{ github.run_id }}
           path: |
             opportunities.json
             new-token-watchlist.json
