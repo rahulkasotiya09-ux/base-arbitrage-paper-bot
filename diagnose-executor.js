@@ -44,18 +44,31 @@ for (const [name, signature] of Object.entries(signatures).slice(3)) {
   }
 }
 for (const venue of cfg.venues.filter(v => v.router)) {
-  const entry = { venue: venue.name, router: ethers.getAddress(venue.router) };
-  for (const [name, signature, type] of [
+  const entry = {
+    venue: venue.name, type: venue.type, router: ethers.getAddress(venue.router),
+    factoryModel: venue.type === "v4" ? "singleton_pool_manager_no_factory" : "factory_bound"
+  };
+  const reads = [
     ["approved", signatures.approvedRouter, "bool"],
-    ["factory", signatures.routerFactory, "address"],
     ["routerType", signatures.routerType, "uint8"]
-  ]) {
+  ];
+  if (venue.type !== "v4") reads.push(["factory", signatures.routerFactory, "address"]);
+  for (const [name, signature, type] of reads) {
     try {
       const { data, result } = await rawCall(signature, [entry.router]);
       entry[name] = coder.decode([type], result)[0].toString();
       entry[name + "CallData"] = data;
     } catch (error) {
       entry[name + "Error"] = String(error.shortMessage ?? error.message ?? error);
+    }
+  }
+  if (venue.type === "v4") {
+    try {
+      const { result } = await rawCall("poolManager()");
+      entry.deployedPoolManager = coder.decode(["address"], result)[0].toString();
+      entry.poolManagerMatchesConfig = entry.deployedPoolManager.toLowerCase() === cfg.poolManager.toLowerCase();
+    } catch (error) {
+      entry.poolManagerError = String(error.shortMessage ?? error.message ?? error);
     }
   }
   console.log(JSON.stringify({ diagnostic: "router_registration", ...entry }));
