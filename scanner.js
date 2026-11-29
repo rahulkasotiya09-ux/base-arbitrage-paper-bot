@@ -749,6 +749,63 @@ async function main() {
     }
   });
 
+  // REPORT-ONLY three-hop discovery. These rows are deliberately kept out of
+  // "candidates" and "discoveryOnlyCandidates", which are the only executor inputs.
+  // No multi-hop route is represented as net-profitable: gas/L1/executor costs are
+  // not estimated for this unsupported path shape.
+  const threeHopDiscoveryCandidates = [];
+  const threeHopStats = { routesTested: 0, quoteFailures: 0, grossPositiveAfterFlashPremium: 0 };
+  const triangleTokens = ["USDC", "USDbC", "cbETH", "AERO"]
+    .filter(name => allTokens[name] && name !== "WETH")
+    .map(name => [name, allTokens[name]]);
+  const triangleVenues = scanVenues.filter(v => ["v2", "v3", "aerodrome"].includes(v.type));
+  const triangleAmounts = ["0.001", "0.01", "0.1"]
+    .filter(x => x === "0.001" || x === "0.01" || x === "0.1");
+  const triangleTasks = [];
+  for (const [nameA, tokenA] of triangleTokens) {
+    for (const [nameB, tokenB] of triangleTokens) {
+      if (nameA === nameB || tokenA.address.toLowerCase() === tokenB.address.toLowerCase()) continue;
+      for (const amountText of triangleAmounts) {
+        const amountIn = parse(amountText, cfg.tokens.WETH.decimals);
+        for (const venueA of triangleVenues) for (const venueB of triangleVenues) for (const venueC of triangleVenues) {
+          triangleTasks.push({ nameA, tokenA, nameB, tokenB, amountText, amountIn, venueA, venueB, venueC });
+        }
+      }
+    }
+  }
+  // Reuse the Aave reserve snapshot captured for the primary scan; this is a
+  // read-only quote pass and never creates executor candidates.
+  const reserveBalanceForDiscovery = await new ethers.Contract(
+    cfg.tokens.WETH.address, AAVE_RESERVE_ABI, provider
+  ).balanceOf(poolAddress, { blockTag: block });
+  await runBounded(triangleTasks, Math.min(2, SCAN_CONCURRENCY), async task => {
+    threeHopStats.routesTested++;
+    const feeA = feeOptions(task.venueA)[0];
+    const feeB = feeOptions(task.venueB)[0];
+    const feeC = feeOptions(task.venueC)[0];
+    const outA = await cachedQuote(task.venueA, cfg.tokens.WETH, task.tokenA, task.amountIn, feeA, block);
+    if (!outA || outA === 0n) { threeHopStats.quoteFailures++; return; }
+    const outB = await cachedQuote(task.venueB, task.tokenA, task.tokenB, outA, feeB, block);
+    if (!outB || outB === 0n) { threeHopStats.quoteFailures++; return; }
+    const outC = await cachedQuote(task.venueC, task.tokenB, cfg.tokens.WETH, outB, feeC, block);
+    if (!outC || outC === 0n) { threeHopStats.quoteFailures++; return; }
+    const premium = task.amountIn * premiumBps / 10000n;
+    const gross = outC - task.amountIn - premium;
+    if (gross <= scannerMinimumProfitWeth) return;
+    threeHopStats.grossPositiveAfterFlashPremium++;
+    if (threeHopDiscoveryCandidates.length < 100) threeHopDiscoveryCandidates.push({
+      block, routeHops: 3, route: ["WETH", task.nameA, task.nameB, "WETH"],
+      amountIn: task.amountText,
+      venues: [task.venueA.name, task.venueB.name, task.venueC.name],
+      venueTypes: [task.venueA.type, task.venueB.type, task.venueC.type],
+      fees: [feeA, feeB, feeC],
+      grossSurplusAfterFlashPremium: ethers.formatUnits(gross, cfg.tokens.WETH.decimals),
+      estimatedNetProfit: null, gasAdjusted: false, l1DataFeeIncluded: false,
+      executorCompatible: false, executionStatus: "discovery_only",
+      note: "Positive quoted surplus after flash-loan premium only. Three-hop route is not supported by the executor; gas, L1 data fee, price impact under execution, and transaction simulation are not included. Not a profitable/executable signal."
+    });
+  });
+
   // Only two-swap buy/sell routes are scanned for execution. Multi-hop routes are not discovered.
 
   rows.sort((a,b) => {
@@ -765,7 +822,9 @@ async function main() {
       quoteFailureKinds, quoteVenueStats, quoteRetryStats, quoteEndpointStats,
       v4PreflightStats, quoteFailureSamples, quoteRpcEndpoints: quoteProviders.length },
     candidates: rows,
-    discoveryOnlyCandidates: discoveryOnlyRows
+    discoveryOnlyCandidates: discoveryOnlyRows,
+    threeHopDiscoveryCandidates,
+    threeHopDiscoveryStats: threeHopStats
   };
   fs.writeFileSync("opportunities.json", JSON.stringify(output, null, 2));
   if (rows.length) {
