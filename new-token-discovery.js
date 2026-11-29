@@ -1,16 +1,12 @@
 import "dotenv/config";
 import fs from "node:fs";
 import { ethers } from "ethers";
-import { verifyNewTokenSecurity } from "./token-security.js";
 
 const OUT = new URL("./new-token-watchlist.json", import.meta.url);
 const configuredRpc = process.env.RPC_URL || "https://mainnet.base.org";
 const RPC = configuredRpc.replace(/\/$/, "") === "https://mainnet.base.org"
   ? "https://base-rpc.publicnode.com" : configuredRpc;
 const CHAIN_ID = 8453;
-const MIN_LIQUIDITY_USD = 1000;
-const MIN_VOLUME_24H_USD = 500;
-const MIN_POOL_AGE_MS = 60000;
 const MAX_CANDIDATES = 200;
 // Serialize metadata RPC calls to avoid bursts against the Base RPC endpoint.
 const DISCOVERY_CONCURRENCY = 3;
@@ -137,8 +133,7 @@ async function main() {
         const volume24h = Number(attrs.volume_usd?.h24 ?? 0);
 
         if (String(pool.id ?? "").toLowerCase().startsWith("base_")) diagnostics.geckoBasePools++;
-        if (!Number.isFinite(createdAt) || ageMs < MIN_POOL_AGE_MS ||
-            liquidity < MIN_LIQUIDITY_USD || volume24h < MIN_VOLUME_24H_USD) continue;
+        if (!(liquidity > 0)) continue;
 
         diagnostics.geckoPoolsPassingMarketFilters++;
         const before = candidateMap.size;
@@ -180,10 +175,7 @@ async function main() {
             tokenIsInPair &&
             ethers.isAddress(otherAddress) &&
             otherAddress !== key &&
-            Number(pair.liquidity?.usd ?? 0) >= MIN_LIQUIDITY_USD &&
-            Number(pair.volume?.h24 ?? 0) >= MIN_VOLUME_24H_USD &&
-            createdAt > 0 &&
-            Date.now() - createdAt >= MIN_POOL_AGE_MS;
+            Number(pair.liquidity?.usd ?? 0) > 0;
         })
         .sort((a, b) => Number(b.liquidity?.usd ?? 0) - Number(a.liquidity?.usd ?? 0));
 
@@ -196,26 +188,6 @@ async function main() {
       if (meta.failureReason) {
         metadataFailures++;
         metadataFailureReasons[meta.failureReason] = (metadataFailureReasons[meta.failureReason] ?? 0) + 1;
-        return null;
-      }
-      let security;
-      try {
-        security = await verifyNewTokenSecurity(address);
-        diagnostics.securityChecksPassed++;
-      } catch (error) {
-        diagnostics.securityChecksRejected++;
-        const message = String(error?.message ?? error);
-        const flag = message.match(/^GoPlus ([a-z0-9_]+) is missing, unknown, or unsafe/i);
-        let reason = "other_security_error";
-        if (flag) reason = "flag_" + flag[1];
-        else if (/buy_tax/i.test(message)) reason = "buy_tax";
-        else if (/sell_tax/i.test(message)) reason = "sell_tax";
-        else if (/transfer_tax/i.test(message)) reason = "transfer_tax";
-        else if (/rate.?limit/i.test(message)) reason = "api_rate_limited";
-        else if (/no authoritative result/i.test(message)) reason = "api_no_authoritative_result";
-        else if (/no security record/i.test(message)) reason = "no_security_record";
-        diagnostics.securityRejectionReasons[reason] = (diagnostics.securityRejectionReasons[reason] ?? 0) + 1;
-        console.warn("Security rejected " + address + " [" + reason + "]: " + message);
         return null;
       }
       const pair = eligible[0];
@@ -234,13 +206,12 @@ async function main() {
         })),
         liquidityUsd: Number(pair.liquidity.usd),
         volume24hUsd: Number(pair.volume.h24),
-        poolAgeMinutes: Math.floor((Date.now() - Number(pair.pairCreatedAt)) / 60000),
+        poolAgeMinutes: Number.isFinite(Number(pair.pairCreatedAt)) && Number(pair.pairCreatedAt) > 0
+          ? Math.floor((Date.now() - Number(pair.pairCreatedAt)) / 60000) : null,
         priceUsd: pair.priceUsd ?? null,
         discoverySources: [...candidate.sources],
         discoveryOnly: false,
-        marketFiltersPassed: true,
-        securityPassed: true,
-        security
+        marketFiltersPassed: true
       };
     } catch (error) {
       pairRequestErrors++;
@@ -267,9 +238,8 @@ async function main() {
     chainId: CHAIN_ID,
     checkedAt: new Date().toISOString(),
     filters: {
-      minLiquidityUsd: MIN_LIQUIDITY_USD,
-      minVolume24hUsd: MIN_VOLUME_24H_USD,
-      minPoolAgeMinutes: MIN_POOL_AGE_MS / 60000
+      minLiquidityUsd: 0,
+      requirement: "positive reported liquidity; executable buy/sell quotes and net-profit calculation are decisive"
     },
     discoverySources: [
       "DexScreener latest profiles",
@@ -278,12 +248,7 @@ async function main() {
       "GeckoTerminal Base new pools (first " + GECKO_NEW_POOL_PAGES + " pages)",
       "DexScreener token-pairs: retain up to 10 eligible pools per token"
     ],
-    tokenEligibility: "Eligible only after Base liquidity/volume/age filters and strict GoPlus security checks; scanner must obtain executable buy/sell quotes and calculate positive net profit after flash premium and estimated fees.",
-    securityDiagnostics: {
-      checksPassed: diagnostics.securityChecksPassed,
-      checksRejected: diagnostics.securityChecksRejected,
-      rejectionReasons: diagnostics.securityRejectionReasons
-    },
+    tokenEligibility: "Eligible with positive reported pool liquidity; scanner must obtain executable buy and sell quotes and calculate at least $0.01 net profit after flash premium and estimated fees.",
     executionEnabled: true,
     tokens
   }, null, 2));
