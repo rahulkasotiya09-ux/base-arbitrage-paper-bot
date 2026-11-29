@@ -633,6 +633,14 @@ async function main() {
     const amountOwed = amountIn + premium;
     if (baseOut <= amountOwed) { stats.rejectedBeforeGas++; return; }
     const gross = baseOut - amountOwed;
+    // Avoid sending obviously sub-minimum gross routes into executor fee estimation.
+    // This is only an early rejection; the executor still independently re-quotes
+    // and enforces the full on-chain gas-reserve + minimum-profit condition.
+    if (gross <= scannerMinimumProfitWeth) {
+      stats.rejectedBeforeGas++;
+      stats.minimumProfitFloorRejections = (stats.minimumProfitFloorRejections ?? 0) + 1;
+      return;
+    }
     if (baseToken.address.toLowerCase() !== cfg.wrappedNative.toLowerCase()) return;
     stats.grossPositiveTwoHop++;
     const compatibilityReasons = [
@@ -668,6 +676,18 @@ async function main() {
     try {
       feeEstimate = await estimateCandidateExecutionFees({midToken,buy,sell,buyFee,sellFee},amountIn,midOut,baseOut,block,feeData);
     } catch (error) {
+      const errorText = [
+        error?.shortMessage, error?.reason, error?.message,
+        error?.info?.error?.message, error?.data, error
+      ].filter(Boolean).join(" ").toLowerCase();
+      // E46 is the executor's deliberate final-balance guard: the quoted route
+      // cannot cover Aave repayment + buffered L1/L2 gas reserve + minimum profit.
+      // Count it as an economic rejection, never weaken or bypass the contract.
+      if (/\\be46\\b|0x08c379a0.*453436/.test(errorText)) {
+        stats.rejectedAfterGas++;
+        stats.insufficientAfterExecutorReserve = (stats.insufficientAfterExecutorReserve ?? 0) + 1;
+        return;
+      }
       stats.executionFeeEstimateFailures = (stats.executionFeeEstimateFailures ?? 0) + 1;
       const code = String(error?.code ?? error?.name ?? "unknown").slice(0, 48);
       feeEstimateFailureKinds[code] = (feeEstimateFailureKinds[code] ?? 0) + 1;
