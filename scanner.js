@@ -683,7 +683,7 @@ async function main() {
       // E46 is the executor's deliberate final-balance guard: the quoted route
       // cannot cover Aave repayment + buffered L1/L2 gas reserve + minimum profit.
       // Count it as an economic rejection, never weaken or bypass the contract.
-      if (/\\be46\\b|0x08c379a0.*453436/.test(errorText)) {
+      if (/\be46\b|0x08c379a0.*453436/.test(errorText)) {
         stats.rejectedAfterGas++;
         stats.insufficientAfterExecutorReserve = (stats.insufficientAfterExecutorReserve ?? 0) + 1;
         return;
