@@ -4,7 +4,7 @@ name: Base Arbitrage Bot - All in One
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, dev/arbitrage-improvements-2026-11-29]
     paths:
       - 'scanner.js'
       - 'diagnose-executor.js'
@@ -76,6 +76,35 @@ jobs:
         env:
           BASE_RPC_URL: ${{ secrets.BASE_RPC_URL || 'https://base-rpc.publicnode.com' }}
         run: forge test --fork-url "$BASE_RPC_URL" -vvv
+
+
+  paper-discovery:
+    if: github.ref == 'refs/heads/dev/arbitrage-improvements-2026-11-29' && github.event_name == 'push'
+    needs: [validate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout development branch
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Install dependencies
+        run: npm install --omit=dev --no-audit --no-fund
+      - name: Discover Base pools in paper-only mode
+        env:
+          RPC_URL: https://base-rpc.publicnode.com
+          PAPER_DISCOVERY_PAGES: "10"
+          PAPER_POOL_LIMIT: "2000"
+        run: npm run paper:discover
+      - name: Upload paper pool universe
+        if: always() && hashFiles('paper-pool-universe.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: base-paper-pool-universe-${{ github.run_id }}
+          path: paper-pool-universe.json
+          retention-days: 14
 
   scan-and-execute:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && (github.event_name == 'schedule' || needs.validate.result == 'success')
