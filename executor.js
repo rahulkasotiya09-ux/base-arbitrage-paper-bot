@@ -23,6 +23,7 @@ const rpc = configuredRpc;
 const provider = new ethers.JsonRpcProvider(rpc, cfg.chainId, { staticNetwork: true });
 const wallet = new ethers.Wallet(process.env.WALLET_PRIVATE_KEY, provider);
 const executor = new ethers.Contract(ethers.getAddress(process.env.EXECUTOR_ADDRESS), [
+  "function contractVersion() view returns (uint256)",
   "function owner() view returns (address)",
   "function pool() view returns (address)",
   "function poolManager() view returns (address)",
@@ -150,6 +151,7 @@ async function main() {
   if (actualCodeHash.toLowerCase() !== process.env.EXECUTOR_CODE_HASH.toLowerCase()) {
     throw new Error("Deployed executor bytecode hash does not match the approved code hash");
   }
+  if (Number(await executor.contractVersion()) !== 2) throw new Error("Deployed executor version is outdated; refusing live execution");
   if ((await executor.owner()).toLowerCase() !== wallet.address.toLowerCase()) {
     throw new Error("Wallet is not contract owner");
   }
