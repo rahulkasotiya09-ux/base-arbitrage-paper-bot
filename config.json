@@ -98,12 +98,20 @@
       "quoter": "0xE1A6C5803e3c44368b171BD680c7D32dfc92CA47",
       "fees": [
         {
+          "fee": 100,
+          "tickSpacing": 1
+        },
+        {
           "fee": 500,
           "tickSpacing": 10
         },
         {
           "fee": 3000,
           "tickSpacing": 60
+        },
+        {
+          "fee": 10000,
+          "tickSpacing": 200
         }
       ],
       "router": "0x498581ff718922c3f8e6a244956af099b2652b2b"
@@ -121,7 +129,7 @@
         200,
         2000
       ],
-      "executionEnabled": false
+      "executionEnabled": true
     }
   ],
   "aaveAddressesProvider": "0xe20fCBdBfFC4Dd138cE8b2E6FBb6CB49777ad64D",
