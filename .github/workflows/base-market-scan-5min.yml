@@ -103,7 +103,7 @@ jobs:
       - name: Quote multi-DEX two-hop and three-hop routes in paper-only mode
         env:
           RPC_URL: https://base-rpc.publicnode.com
-          PAPER_MAX_PATHS: "1000"
+          PAPER_MAX_PATHS: "100"
           PAPER_MAX_RESULTS: "100"
           PAPER_QUOTE_WETH_AMOUNTS: "0.001,0.01,0.1"
         run: npm run paper:quote
