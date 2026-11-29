@@ -716,7 +716,11 @@ async function main() {
     if (!baseToken || amounts.token !== "WETH") continue;
     const reserve = new ethers.Contract(baseToken.address, AAVE_RESERVE_ABI, provider);
     const reserveBalance = await reserve.balanceOf(wethAToken, { blockTag: block });
-    const amountSamples = adaptiveAmountSamples(amounts.amounts);
+    // Include the full WETH liquidity currently available in Aave as a dynamic
+    // maximum-size sample. Existing smaller sizes remain so thinner DEX routes
+    // can still be discovered when they cannot absorb the full reserve.
+    const maxAvailableAmount = ethers.formatUnits(reserveBalance, baseToken.decimals);
+    const amountSamples = adaptiveAmountSamples([...amounts.amounts, maxAvailableAmount]);
     for (const [midName, midToken] of tokenEntries) {
       if (midName === amounts.token || midToken.address.toLowerCase() === baseToken.address.toLowerCase()) continue;
       for (const amountText of amountSamples) {
