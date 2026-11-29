@@ -75,7 +75,7 @@ jobs:
       - name: Run Base fork security tests
         env:
           BASE_RPC_URL: ${{ secrets.BASE_RPC_URL || 'https://base-rpc.publicnode.com' }}
-        run: forge test --fork-url "$BASE_RPC_URL" -vvv
+        run: forge test --threads 1 --fork-url "$BASE_RPC_URL" -vvv
 
   scan-and-execute:
     if: always() && (github.event_name == 'schedule' || needs.validate.result == 'success')
