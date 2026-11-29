@@ -719,8 +719,10 @@ async function main() {
     // Include the full WETH liquidity currently available in Aave as a dynamic
     // maximum-size sample. Existing smaller sizes remain so thinner DEX routes
     // can still be discovered when they cannot absorb the full reserve.
-    const maxAvailableAmount = ethers.formatUnits(reserveBalance, baseToken.decimals);
-    const amountSamples = adaptiveAmountSamples([...amounts.amounts, maxAvailableAmount]);
+    const dynamicMaximumSamples = reserveBalance > 0n
+      ? [ethers.formatUnits(reserveBalance, baseToken.decimals)]
+      : [];
+    const amountSamples = adaptiveAmountSamples([...amounts.amounts, ...dynamicMaximumSamples]);
     for (const [midName, midToken] of tokenEntries) {
       if (midName === amounts.token || midToken.address.toLowerCase() === baseToken.address.toLowerCase()) continue;
       for (const amountText of amountSamples) {
