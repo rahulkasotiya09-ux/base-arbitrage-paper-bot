@@ -401,10 +401,14 @@ async function main() {
     provider.getNetwork(), provider.getBlockNumber(), provider.getFeeData()
   ]);
   await loadScannerMinimumProfit();
-  const v4ExecutionEnabled = process.env.EXECUTOR_V4_ENABLED === "true";
-  if (!scannerExecutor) throw new Error("Live executor unavailable for on-chain preflight");
-  const version = await scannerExecutor.contractVersion();
-  if (Number(version) !== 2) throw new Error("Deployed executor version is not 2; deployment must complete before scanning");
+  let executorVersion = 0;
+  if (scannerExecutor) {
+    try { executorVersion = Number(await scannerExecutor.contractVersion()); }
+    catch { executorVersion = 1; } // Existing deployment predates the version getter.
+  }
+  const executorV2Ready = executorVersion === 2;
+  const v4ExecutionEnabled = process.env.EXECUTOR_V4_ENABLED === "true" && executorV2Ready;
+  if (!executorV2Ready) console.warn("Executor version is outdated; continuing scan-only. Live execution is disabled until V2 is deployed.");
   if (v4ExecutionEnabled) {
     if (!cfg.poolManager) throw new Error("V4 execution enabled without configured PoolManager");
     const [deployedManager, managerType, managerAllowed] = await Promise.all([
@@ -442,6 +446,10 @@ async function main() {
   // This is diagnostic only: it never changes an allowlist or relaxes a guard.
   if (scannerExecutor) {
     for (const venue of scanVenues) {
+      if (!executorV2Ready) {
+        executionVenueStatus.set(venue.name, ["deployed_executor_version_outdated"]);
+        continue;
+      }
       // The V4 executor supports V2, Uniswap V3, Aerodrome V2,
       // Slipstream and the configured Uniswap V4 PoolManager.
       if (!["v2", "v3", "aerodrome", "slipstream", "v4"].includes(venue.type)) {
