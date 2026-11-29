@@ -2,7 +2,7 @@ name: Base Arbitrage Bot - All in One
 
 on:
   schedule:
-    - cron: '*/5 * * * *'
+    - cron: '*/10 * * * *'
   workflow_dispatch:
   push:
     branches: [main]
@@ -97,7 +97,7 @@ jobs:
           LIVE_TRADING: "false"
           CONFIRM_LIVE_TRADING: "I_ACCEPT_TRANSACTION_RISK"
           AUTO_APPROVE_DISCOVERED_TOKENS: "true"
-          SCAN_INTERVAL_MS: "300000"
+          SCAN_INTERVAL_MS: "600000"
           RUN_ONCE: "true"
           SLIPPAGE_BPS: "30"
           GAS_BUFFER_BPS: "20000"
