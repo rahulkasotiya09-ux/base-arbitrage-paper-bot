@@ -35,17 +35,21 @@ async function getJson(url, headers = {}) {
 }
 
 async function metadata(address) {
-  if (await provider.getCode(address) === "0x") return null;
+  if (await provider.getCode(address) === "0x") return { failureReason: "no_contract_code" };
   const token = new ethers.Contract(address, [
     "function symbol() view returns (string)",
     "function decimals() view returns (uint8)"
   ], provider);
   try {
     const [symbol, decimals] = await Promise.all([token.symbol(), token.decimals()]);
-    if (!/^[A-Za-z0-9._-]{1,20}$/.test(symbol) || Number(decimals) > 36) return null;
+    if (!/^[A-Za-z0-9._-]{1,20}$/.test(symbol)) return { failureReason: "invalid_or_unreadable_symbol" };
+    if (!Number.isInteger(Number(decimals)) || Number(decimals) > 36) return { failureReason: "invalid_decimals" };
     return { symbol, decimals: Number(decimals) };
-  } catch {
-    return null;
+  } catch (error) {
+    const message = String(error?.shortMessage ?? error?.reason ?? error?.message ?? "unknown").toLowerCase();
+    const failureReason = /timeout|timed out|network|socket|429|rate.?limit|502|503|504/.test(message)
+      ? "rpc_or_provider_error" : "metadata_call_reverted_or_malformed";
+    return { failureReason };
   }
 }
 
@@ -152,6 +156,7 @@ async function main() {
   let pairsReturned = 0;
   let noEligiblePair = 0;
   let metadataFailures = 0;
+  const metadataFailureReasons = Object.create(null);
   const found = [];
 
   async function inspectCandidate(candidate) {
@@ -187,8 +192,9 @@ async function main() {
       }
 
       const meta = await metadata(address);
-      if (!meta) {
+      if (meta.failureReason) {
         metadataFailures++;
+        metadataFailureReasons[meta.failureReason] = (metadataFailureReasons[meta.failureReason] ?? 0) + 1;
         return null;
       }
       let security;
@@ -273,7 +279,8 @@ async function main() {
     pairRequestErrors,
     pairsReturned,
     noEligiblePair,
-    metadataFailures
+    metadataFailures,
+    metadataFailureReasons
   }));
   console.log("New Base token discovery: " + tokens.length + " market-filtered token(s).");
   for (const token of tokens.slice(0, 20)) {
