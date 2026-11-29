@@ -9,8 +9,10 @@ if (!configuredRpc) throw new Error("Set RPC_URL in .env (use a trusted Ethereum
 // The public mainnet.base.org endpoint is aggressively rate-limited. When it is
 // the workflow default, use PublicNode for general reads and retain the configured
 // endpoint as a quote fallback. Explicit user-supplied RPC URLs remain preferred.
-const rpc = configuredRpc.replace(/\/$/, "") === "https://mainnet.base.org"
-  ? "https://base-rpc.publicnode.com" : configuredRpc;
+// Keep the configured Base RPC as the primary executor/preflight provider.
+// Quote traffic has independent fallback providers below; do not route contract
+// state reads through a different endpoint than the configured execution RPC.
+const rpc = configuredRpc;
 const provider = new ethers.JsonRpcProvider(rpc, cfg.chainId, { staticNetwork: true });
 const scannerWallet = process.env.WALLET_PRIVATE_KEY ? new ethers.Wallet(process.env.WALLET_PRIVATE_KEY, provider) : null;
 const scannerExecutor = process.env.EXECUTOR_ADDRESS && scannerWallet ? new ethers.Contract(
