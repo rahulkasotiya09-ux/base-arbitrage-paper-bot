@@ -65,7 +65,7 @@ const AERODROME_ROUTER_ABI = [
   "function getAmountsOut(uint256 amountIn,tuple(address from,address to,bool stable,address factory)[] routes) view returns (uint256[] amounts)"
 ];
 const SLIPSTREAM_QUOTER_ABI = [
-  "function quoteExactInputSingleV3((address tokenIn,address tokenOut,uint256 amountIn,int24 tickSpacing,uint160 sqrtPriceLimitX96) params) returns (uint256 amountOut,uint160 sqrtPriceX96After,uint32 initializedTicksCrossed,uint256 gasEstimate)"
+  "function quoteExactInputSingle((address tokenIn,address tokenOut,uint256 amountIn,int24 tickSpacing,uint160 sqrtPriceLimitX96) params) returns (uint256 amountOut,uint160 sqrtPriceX96After,uint32 initializedTicksCrossed,uint256 gasEstimate)"
 ];
 const AAVE_PROVIDER_ABI = ["function getPool() view returns (address)"];
 const AAVE_POOL_ABI = ["function FLASHLOAN_PREMIUM_TOTAL() view returns (uint128)"];
@@ -280,7 +280,7 @@ async function quote(venue, tokenIn, tokenOut, amountIn, fee, blockTag) {
         }], { blockTag });
         result = amounts[1];
       } else if (venue.type === "slipstream") {
-        const q = await contract.quoteExactInputSingleV3.staticCall({
+        const q = await contract.quoteExactInputSingle.staticCall({
           tokenIn: tokenIn.address, tokenOut: tokenOut.address, amountIn,
           tickSpacing: Number(fee), sqrtPriceLimitX96: 0
         }, { blockTag });
@@ -459,6 +459,7 @@ async function main() {
         continue;
       }
       const reasons = [];
+      if (venue.executionEnabled === false) reasons.push("venue_execution_disabled_in_config");
       let registration = null;
       let lastReadError = null;
       // Verify only stable public mapping reads here. The deployed executor's
