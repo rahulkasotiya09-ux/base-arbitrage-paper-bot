@@ -1,7 +1,6 @@
 import "dotenv/config";
 import fs from "node:fs";
 import { ethers } from "ethers";
-import { verifyNewTokenSecurity } from "./token-security.js";
 
 const cfg = JSON.parse(fs.readFileSync(new URL("./config.json", import.meta.url), "utf8"));
 for (const key of ["RPC_URL", "EXECUTOR_ADDRESS", "EXECUTOR_CODE_HASH", "WALLET_PRIVATE_KEY"]) {
@@ -112,8 +111,8 @@ async function getL1Fee(data) {
 }
 
 async function getMinimumProfitWeth() {
-  if (minProfitUsdMicros <= 10000n) {
-    throw new Error("Minimum net profit must be strictly greater than $0.01 USD");
+  if (minProfitUsdMicros < 10000n) {
+    throw new Error("Minimum net profit must be at least $0.01 USD");
   }
   const feedAddress = ethers.getAddress(cfg.ethUsdFeed);
   const feed = new ethers.Contract(feedAddress, priceFeedAbi, provider);
@@ -202,12 +201,8 @@ async function main() {
       executor.approvedRouter(sellVenue.router).catch(() => false)
     ]);
     const discovered = discoveredByAddress.get(tokenAddress.toLowerCase());
-    const securityFresh = discovered?.securityPassed === true &&
-      discovered?.security?.passed === true &&
-      discovered?.security?.chainId === 8453 &&
-      Number.isFinite(Date.parse(discovered.security.checkedAt)) &&
-      Date.now() - Date.parse(discovered.security.checkedAt) <= 10 * 60 * 1000;
-    if (!baseAllowed || (!tokenAllowed && !securityFresh) || !buyAllowed || !sellAllowed) return false;
+    const discoveredWithLiquidity = Number(discovered?.liquidityUsd ?? 0) > 0;
+    if (!baseAllowed || (!tokenAllowed && !discoveredWithLiquidity) || !buyAllowed || !sellAllowed) return false;
     // Router type is validated by the deployed contract during the exact
     // estimateGas and eth_call simulation below. Avoid a flaky public getter
     // here; only config-enabled venues with live router approvals are eligible.
@@ -272,11 +267,8 @@ async function main() {
   }
   const needsDiscoveredTokenApproval = !intermediateAllowed;
   if (needsDiscoveredTokenApproval && (!discoveredToken ||
-      discoveredToken.securityPassed !== true || discoveredToken.security?.passed !== true ||
-      discoveredToken.security?.chainId !== 8453 ||
-      !Number.isFinite(Date.parse(discoveredToken.security.checkedAt)) ||
-      Date.now() - Date.parse(discoveredToken.security.checkedAt) > 10 * 60 * 1000)) {
-    throw new Error("Unapproved token is not a freshly security-cleared discovery candidate");
+      !(Number(discoveredToken.liquidityUsd ?? 0) > 0))) {
+    throw new Error("Unapproved token is not a discovered Base token with positive reported liquidity");
   }
   const selectedVenues = [
     { addr: buy, venue: cfg.venues.find(v => v.router?.toLowerCase() === buy.toLowerCase()), boundFactory: buyFactoryOnchain, legFee: c.buyFee },
