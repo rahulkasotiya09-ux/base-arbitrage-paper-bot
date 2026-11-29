@@ -12,6 +12,7 @@ contract DeployBase is Script {
     address internal constant EXPECTED_AAVE_POOL = 0xA238Dd80C259a72e81d7e4664a9801593F98d1c5;
     address internal constant WETH = 0x4200000000000000000000000000000000000006;
     address internal constant USDC = 0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913;
+    address internal constant USDBC = 0xd9aAEc86B65D86f6A7B5B1b0c42FFA531710b6CA;
     address internal constant CBETH = 0x2Ae3F1Ec7F1F5012CFEab0185bfc7aa3cf0DEc22;
     address internal constant WEETH = 0x04C0599Ae5A44757c0af6F9eC3b93da8976c150A;
     address internal constant WSTETH = 0xc1CBa3fCea344f92D9239c08C0568f6F2F0ee452;
@@ -65,6 +66,7 @@ contract DeployBase is Script {
 
         executor.setToken(WETH, true);
         executor.setToken(USDC, true);
+        executor.setToken(USDBC, true);
         executor.setToken(CBETH, true);
         executor.setToken(WEETH, true);
         executor.setToken(WSTETH, true);
@@ -88,6 +90,8 @@ contract DeployBase is Script {
         require(executor.approvedRouter(UNISWAP_V3_ROUTER), "UNISWAP_V3_NOT_REGISTERED");
         require(executor.approvedRouter(AERODROME_ROUTER), "AERODROME_NOT_REGISTERED");
         require(executor.approvedRouter(SLIPSTREAM_ROUTER), "SLIPSTREAM_NOT_REGISTERED");
+        require(executor.approvedRouter(UNISWAP_V4_POOL_MANAGER), "V4_MANAGER_NOT_REGISTERED");
+        require(executor.routerType(UNISWAP_V4_POOL_MANAGER) == 3, "V4_MANAGER_TYPE_MISMATCH");
         emit ExecutorDeployed(address(executor), deployer, address(executor).codehash);
     }
 }
