@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "start": "node bot.js",
-    "check": "node --check token-security.js && node --check new-token-discovery.js && node --check scanner.js && node --check executor.js && node --check bot.js"
+    "check": "node --check token-security.js && node --check new-token-discovery.js && node --check scanner.js && node --check executor.js && node --check bot.js && node --check paper-pool-discovery.js",
+    "paper:discover": "node paper-pool-discovery.js"
   },
   "dependencies": {
     "dotenv": "^16.4.7",
