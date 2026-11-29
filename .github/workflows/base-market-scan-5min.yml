@@ -8,6 +8,7 @@ on:
     branches: [main]
     paths:
       - 'scanner.js'
+      - 'diagnose-executor.js'
       - 'executor.js'
       - 'bot.js'
       - 'token-security.js'
@@ -88,6 +89,12 @@ jobs:
         run: npm install --omit=dev --no-audit --no-fund
       - name: Check JavaScript syntax
         run: npm run check
+      - name: Diagnose deployed executor with raw RPC calls
+        env:
+          RPC_URL: ${{ secrets.BASE_RPC_URL || 'https://mainnet.base.org' }}
+          EXECUTOR_ADDRESS: "0x97C13D5C5Defa62901558Ccb00CF8eE04A7CEb6F"
+          EXECUTOR_CODE_HASH: "0x5c3cc506c7748ecc0ff7a034f1b1aeff80600b8576fc52f1f35db56b724f0ef4"
+        run: node diagnose-executor.js
       - name: Scan and guarded execution
         env:
           RPC_URL: ${{ secrets.BASE_RPC_URL || 'https://mainnet.base.org' }}
