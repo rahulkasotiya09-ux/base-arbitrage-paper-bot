@@ -398,13 +398,12 @@ async function quote(venue, tokenIn, tokenOut, amountIn, fee, blockTag) {
       } else {
         endpointStats.consecutiveTransientFailures = 0;
       }
-      // A genuine missing-pool/revert result is not an RPC outage; don't waste
-      // time asking every endpoint the same question.
-      if (kind === "no_pool_or_liquidity" || (venue.type === "slipstream" && kind === "contract_revert")) break;
+      // Retry only transport/rate-limit failures. A deterministic eth_call
+      // revert is a route/quote failure, not evidence that another RPC will help.
+      if (!["rpc_transient", "rpc_rate_limited"].includes(kind)) break;
       if (attempt + 1 < quoteProviders.length) {
         quoteRetryStats.retries++;
-        const baseDelay = kind === "rpc_rate_limited" ? 500 : kind === "rpc_transient" ? 300 : 150;
-        await wait(Math.min(baseDelay * (attempt + 1) * (venue.type === "slipstream" ? 2 : 1), 1800));
+        await wait(kind === "rpc_rate_limited" ? 250 : 100);
       }
     }
   }
@@ -462,9 +461,11 @@ function cachedQuote(venue, tokenIn, tokenOut, amountIn, fee, blockTag) {
 }
 // Keep RPC pressure below common public Base endpoint limits. Override only
 // with a provider whose documented request capacity supports higher concurrency.
-const configuredConcurrency = Number(process.env.SCAN_CONCURRENCY ?? 6);
+// Public Base RPCs are burst-sensitive. Keep the default conservative;
+// users with a dedicated high-capacity RPC may explicitly raise this to 4.
+const configuredConcurrency = Number(process.env.SCAN_CONCURRENCY ?? 3);
 const SCAN_CONCURRENCY = Number.isInteger(configuredConcurrency)
-  ? Math.max(1, Math.min(8, configuredConcurrency)) : 4;
+  ? Math.max(1, Math.min(4, configuredConcurrency)) : 3;
 async function runBounded(items, concurrency, worker) {
   let next = 0;
   await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, async () => {
@@ -643,78 +644,67 @@ async function main() {
       const key = [venue.name, token.address.toLowerCase(), feeKey(fee)].join(":");
       if (routeableVenueKeys.has(key)) { anyExists = true; continue; }
       let exists = false;
-      if (venue.type === "v4") {
-        // V4 uses a singleton PoolManager, so factory.getPool() is unavailable.
-        // Probe StateView once per pool/block instead of sending every fee tier,
-        // amount and buy/sell combination to the Quoter when no active pool exists.
+      let authoritative = false;
+      // Probe using the same RPC pool as quotes. Fail over on transport errors,
+      // but never treat an RPC outage as proof that a pool exists.
+      for (let endpoint = 0; endpoint < quoteProviders.length; endpoint++) {
         try {
-          const a = BigInt(wethForProbe.address), b = BigInt(token.address);
-          const currency0 = a < b ? wethForProbe.address : token.address;
-          const currency1 = a < b ? token.address : wethForProbe.address;
-          const poolId = ethers.keccak256(V4_POOL_ID_ABI.encode(
-            ["address", "address", "uint24", "int24", "address"],
-            [currency0, currency1, fee.fee, fee.tickSpacing, ethers.ZeroAddress]
-          ));
-          const cacheKey = [block, poolId].join(":");
-          let statePromise = v4PoolProbeCache.get(cacheKey);
-          if (!statePromise) {
-            const stateView = quoteContracts[0].get(`${venue.name}:stateView`);
-            statePromise = Promise.all([
+          if (venue.type === "v4") {
+            const a = BigInt(wethForProbe.address), b = BigInt(token.address);
+            const currency0 = a < b ? wethForProbe.address : token.address;
+            const currency1 = a < b ? token.address : wethForProbe.address;
+            const poolId = ethers.keccak256(V4_POOL_ID_ABI.encode(
+              ["address", "address", "uint24", "int24", "address"],
+              [currency0, currency1, fee.fee, fee.tickSpacing, ethers.ZeroAddress]
+            ));
+            const stateView = quoteContracts[endpoint].get(`${venue.name}:stateView`);
+            const [slot0, liquidity] = await Promise.all([
               stateView.getSlot0(poolId, { blockTag: block }),
               stateView.getLiquidity(poolId, { blockTag: block })
-            ]).then(([slot0, liquidity]) => slot0.sqrtPriceX96 !== 0n && liquidity > 0n);
-            v4PoolProbeCache.set(cacheKey, statePromise);
-            statePromise.catch(() => v4PoolProbeCache.delete(cacheKey));
+            ]);
+            exists = slot0.sqrtPriceX96 !== 0n && liquidity > 0n;
+          } else {
+            const cacheKey = `${endpoint}:${venue.factory.toLowerCase()}`;
+            let factory = factoryCache.get(cacheKey);
+            if (!factory) {
+              const abi = venue.type === "v3"
+                ? ["function getPool(address,address,uint24) view returns (address)"]
+                : venue.type === "aerodrome"
+                  ? ["function getPool(address,address,bool) view returns (address)"]
+                  : venue.type === "slipstream"
+                    ? ["function getPool(address,address,int24) view returns (address)"]
+                    : ["function getPair(address,address) view returns (address)"];
+              factory = new ethers.Contract(venue.factory, abi, quoteProviders[endpoint]);
+              factoryCache.set(cacheKey, factory);
+            }
+            const poolAddress = venue.type === "v3"
+              ? await factory.getPool(wethForProbe.address, token.address, fee, { blockTag: block })
+              : venue.type === "aerodrome"
+                ? await factory.getPool(wethForProbe.address, token.address, Boolean(fee), { blockTag: block })
+                : venue.type === "slipstream"
+                  ? await factory.getPool(wethForProbe.address, token.address, Number(fee), { blockTag: block })
+                  : await factory.getPair(wethForProbe.address, token.address, { blockTag: block });
+            exists = poolAddress !== ethers.ZeroAddress &&
+              (await quoteProviders[endpoint].getCode(poolAddress, block)) !== "0x";
           }
-          exists = await statePromise;
-        } catch {
-          // A failed preflight is not proof of no pool; preserve the existing
-          // fail-open-to-quote behaviour for RPC/provider errors.
+          authoritative = true;
+          break;
+        } catch (error) {
+          const kind = classifyQuoteError(error);
           poolProbeStats.probeErrors++;
-          poolProbeStats.probeErrorsAllowedToQuote++;
-          exists = true;
+          if (!["rpc_transient", "rpc_rate_limited"].includes(kind) || endpoint === quoteProviders.length - 1) {
+            // An inconclusive preflight is not permission to fan out quote calls.
+            // Skip this venue/fee for this cycle; the next scan retries discovery.
+            break;
+          }
         }
-        if (exists) {
-          routeableVenueKeys.add(key);
-          poolProbeStats.poolsFound++;
-          anyExists = true;
-        }
-        continue;
       }
-      let probeFailed = false;
-      try {
-        let factory = factoryCache.get(venue.factory);
-        if (!factory) {
-          const abi = venue.type === "v3"
-            ? ["function getPool(address,address,uint24) view returns (address)"]
-            : venue.type === "aerodrome"
-              ? ["function getPool(address,address,bool) view returns (address)"]
-              : venue.type === "slipstream"
-                ? ["function getPool(address,address,int24) view returns (address)"]
-                : ["function getPair(address,address) view returns (address)"];
-          factory = new ethers.Contract(venue.factory, abi, provider);
-          factoryCache.set(venue.factory, factory);
-        }
-        const poolAddress = venue.type === "v3"
-          ? await factory.getPool(wethForProbe.address, token.address, fee, { blockTag: block })
-          : venue.type === "aerodrome"
-            ? await factory.getPool(wethForProbe.address, token.address, Boolean(fee), { blockTag: block })
-            : venue.type === "slipstream"
-              ? await factory.getPool(wethForProbe.address, token.address, Number(fee), { blockTag: block })
-              : await factory.getPair(wethForProbe.address, token.address, { blockTag: block });
-        exists = poolAddress !== ethers.ZeroAddress && (await provider.getCode(poolAddress, block)) !== "0x";
-      } catch {
-        // Do not silently discard a route because the preflight RPC failed.
-        // The actual venue quote is the authoritative pool/liquidity check.
-        poolProbeStats.probeErrors++;
-        poolProbeStats.probeErrorsAllowedToQuote++;
-        probeFailed = true;
-        exists = true;
-      }
-      if (exists) {
+      if (authoritative && exists) {
         routeableVenueKeys.add(key);
-        if (!probeFailed) poolProbeStats.poolsFound++;
+        poolProbeStats.poolsFound++;
         anyExists = true;
+      } else if (authoritative) {
+        poolProbeStats.tasksSkippedNoPool++;
       }
     }
     return anyExists;
