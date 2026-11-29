@@ -599,19 +599,51 @@ async function main() {
   const poolProbeTasks = [];
   const wethForProbe = cfg.tokens.WETH;
   const factoryCache = new Map();
+  const v4PoolProbeCache = new Map();
   async function hasConfiguredPool(venue, token) {
     let anyExists = false;
     for (const fee of feeOptions(venue)) {
       const key = [venue.name, token.address.toLowerCase(), feeKey(fee)].join(":");
       if (routeableVenueKeys.has(key)) { anyExists = true; continue; }
-      // V4 has no factory probe in this scanner; its Quoter performs the
-      // authoritative no-hook/pool/liquidity validation during route quoting.
+      let exists = false;
       if (venue.type === "v4") {
-        routeableVenueKeys.add(key);
-        anyExists = true;
+        // V4 uses a singleton PoolManager, so factory.getPool() is unavailable.
+        // Probe StateView once per pool/block instead of sending every fee tier,
+        // amount and buy/sell combination to the Quoter when no active pool exists.
+        try {
+          const a = BigInt(wethForProbe.address), b = BigInt(token.address);
+          const currency0 = a < b ? wethForProbe.address : token.address;
+          const currency1 = a < b ? token.address : wethForProbe.address;
+          const poolId = ethers.keccak256(V4_POOL_ID_ABI.encode(
+            ["address", "address", "uint24", "int24", "address"],
+            [currency0, currency1, fee.fee, fee.tickSpacing, ethers.ZeroAddress]
+          ));
+          const cacheKey = [block, poolId].join(":");
+          let statePromise = v4PoolProbeCache.get(cacheKey);
+          if (!statePromise) {
+            const stateView = quoteContracts[0].get(`${venue.name}:stateView`);
+            statePromise = Promise.all([
+              stateView.getSlot0(poolId, { blockTag: block }),
+              stateView.getLiquidity(poolId, { blockTag: block })
+            ]).then(([slot0, liquidity]) => slot0.sqrtPriceX96 !== 0n && liquidity > 0n);
+            v4PoolProbeCache.set(cacheKey, statePromise);
+            statePromise.catch(() => v4PoolProbeCache.delete(cacheKey));
+          }
+          exists = await statePromise;
+        } catch {
+          // A failed preflight is not proof of no pool; preserve the existing
+          // fail-open-to-quote behaviour for RPC/provider errors.
+          poolProbeStats.probeErrors++;
+          poolProbeStats.probeErrorsAllowedToQuote++;
+          exists = true;
+        }
+        if (exists) {
+          routeableVenueKeys.add(key);
+          poolProbeStats.poolsFound++;
+          anyExists = true;
+        }
         continue;
       }
-      let exists = false;
       let probeFailed = false;
       try {
         let factory = factoryCache.get(venue.factory);
