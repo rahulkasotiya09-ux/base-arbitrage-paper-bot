@@ -1,6 +1,7 @@
 name: Temporary wallet address verification
 
 on:
+  workflow_dispatch:
   push:
     branches: [main]
     paths:
