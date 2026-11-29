@@ -452,7 +452,7 @@ async function main() {
       // approved or unapproved.
       for (const readProvider of quoteProviders) {
         try {
-          const reader = scannerExecutor.connect(readProvider);
+          const reader = new ethers.Contract(await scannerExecutor.getAddress(), scannerExecutor.interface, readProvider);
           const allowed = await reader.approvedRouter(venue.router);
           let boundFactory = null;
           let routerType = null;
