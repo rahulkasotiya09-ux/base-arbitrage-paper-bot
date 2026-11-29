@@ -217,7 +217,6 @@ try {
         address: ethers.getAddress(token.address),
         decimals: token.decimals,
         discoveryOnly: false,
-        securityPassed: true,
         newlyDiscovered: true,
         liquidityUsd: Number(token.liquidityUsd ?? 0)
       };
