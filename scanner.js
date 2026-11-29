@@ -21,6 +21,7 @@ const scannerExecutor = process.env.EXECUTOR_ADDRESS && scannerWallet ? new ethe
     "function startV3(address asset,uint256 amount,(address intermediateToken,address buyRouter,address sellRouter,uint256 minIntermediateOut,uint256 minFinalOut,uint24 buyFee,uint24 sellFee,uint256 gasReserveInAsset,uint256 minProfit,uint256 deadline) route)",
     "function startV4(address asset,uint256 amount,(address intermediateToken,address buyRouter,address sellRouter,uint256 minIntermediateOut,uint256 minFinalOut,uint24 buyFee,uint24 sellFee,int24 buyTickSpacing,int24 sellTickSpacing,uint256 gasReserveInAsset,uint256 minProfit,uint256 deadline) route)",
     "function startMulti(address asset,uint256 amount,(address intermediateToken,address buyRouter,address sellRouter,uint256 minIntermediateOut,uint256 minFinalOut,uint24 buyFee,uint24 sellFee,int24 buyTickSpacing,int24 sellTickSpacing,bool buyStable,bool sellStable,uint256 gasReserveInAsset,uint256 minProfit,uint256 deadline) route)",
+    "function contractVersion() view returns (uint256)",
     "function poolManager() view returns (address)",
     "function routerType(address) view returns (uint8)",
     "function routerFactory(address) view returns (address)",
@@ -401,8 +402,11 @@ async function main() {
   ]);
   await loadScannerMinimumProfit();
   const v4ExecutionEnabled = process.env.EXECUTOR_V4_ENABLED === "true";
+  if (!scannerExecutor) throw new Error("Live executor unavailable for on-chain preflight");
+  const version = await scannerExecutor.contractVersion();
+  if (Number(version) !== 2) throw new Error("Deployed executor version is not 2; deployment must complete before scanning");
   if (v4ExecutionEnabled) {
-    if (!scannerExecutor || !cfg.poolManager) throw new Error("V4 execution enabled without executor or configured PoolManager");
+    if (!cfg.poolManager) throw new Error("V4 execution enabled without configured PoolManager");
     const [deployedManager, managerType, managerAllowed] = await Promise.all([
       scannerExecutor.poolManager(), scannerExecutor.routerType(cfg.poolManager), scannerExecutor.approvedRouter(cfg.poolManager)
     ]);
