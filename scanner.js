@@ -62,11 +62,18 @@ const V4_POOL_ID_ABI = ethers.AbiCoder.defaultAbiCoder();
 const v4PoolStateCache = new Map();
 const v4PreflightStats = { checked: 0, uninitialized: 0, zeroActiveLiquidity: 0, initializedWithLiquidity: 0 };
 const quoteFailureSamples = [];
+// Cache Slipstream factory lookups by endpoint, unordered token pair, spacing and block.
+// This avoids asking every amount-size quote to rediscover a pool that does not exist.
+const slipstreamPoolCache = new Map();
+const slipstreamPoolPreflightStats = { checked: 0, found: 0, missing: 0, errors: 0 };
 const AERODROME_ROUTER_ABI = [
   "function getAmountsOut(uint256 amountIn,tuple(address from,address to,bool stable,address factory)[] routes) view returns (uint256[] amounts)"
 ];
 const SLIPSTREAM_QUOTER_ABI = [
   "function quoteExactInputSingle((address tokenIn,address tokenOut,uint256 amountIn,int24 tickSpacing,uint160 sqrtPriceLimitX96) params) returns (uint256 amountOut,uint160 sqrtPriceX96After,uint32 initializedTicksCrossed,uint256 gasEstimate)"
+];
+const SLIPSTREAM_FACTORY_ABI = [
+  "function getPool(address tokenA,address tokenB,int24 tickSpacing) view returns (address)"
 ];
 const AAVE_PROVIDER_ABI = [
   "function getPool() view returns (address)",
@@ -191,7 +198,10 @@ const quoteContracts = quoteProviders.map(quoteProvider => {
     if (venue.type === "v4") contracts.set(venue.name, new ethers.Contract(venue.quoter, V4_QUOTER_ABI, quoteProvider));
     if (venue.type === "v4") contracts.set(`${venue.name}:stateView`, new ethers.Contract(cfg.v4StateView, V4_STATE_VIEW_ABI, quoteProvider));
     if (venue.type === "aerodrome") contracts.set(venue.name, new ethers.Contract(venue.router, AERODROME_ROUTER_ABI, quoteProvider));
-    if (venue.type === "slipstream") contracts.set(venue.name, new ethers.Contract(venue.quoter, SLIPSTREAM_QUOTER_ABI, quoteProvider));
+    if (venue.type === "slipstream") {
+      contracts.set(venue.name, new ethers.Contract(venue.quoter, SLIPSTREAM_QUOTER_ABI, quoteProvider));
+      contracts.set(`${venue.name}:factory`, new ethers.Contract(venue.factory, SLIPSTREAM_FACTORY_ABI, quoteProvider));
+    }
   }
   return contracts;
 });
@@ -314,9 +324,36 @@ async function quote(venue, tokenIn, tokenOut, amountIn, fee, blockTag) {
         }], { blockTag });
         result = amounts[1];
       } else if (venue.type === "slipstream") {
+        const tickSpacing = Number(fee);
+        if (!Number.isInteger(tickSpacing) || tickSpacing <= 0 || tickSpacing > 32767) {
+          throw new Error("SLIPSTREAM_INVALID_TICK_SPACING");
+        }
+        const [tokenA, tokenB] = tokenIn.address.toLowerCase() < tokenOut.address.toLowerCase()
+          ? [tokenIn.address, tokenOut.address] : [tokenOut.address, tokenIn.address];
+        const poolKey = `${providerIndex}:${tokenA.toLowerCase()}:${tokenB.toLowerCase()}:${tickSpacing}:${blockTag}`;
+        let poolPromise = slipstreamPoolCache.get(poolKey);
+        if (!poolPromise) {
+          const factory = quoteContracts[providerIndex].get(`${venue.name}:factory`);
+          poolPromise = factory.getPool(tokenA, tokenB, tickSpacing, { blockTag });
+          slipstreamPoolCache.set(poolKey, poolPromise);
+          poolPromise.catch(() => slipstreamPoolCache.delete(poolKey));
+        }
+        let poolAddress;
+        try {
+          poolAddress = await poolPromise;
+          slipstreamPoolPreflightStats.checked++;
+        } catch (error) {
+          slipstreamPoolPreflightStats.errors++;
+          throw error;
+        }
+        if (!poolAddress || poolAddress === ethers.ZeroAddress) {
+          slipstreamPoolPreflightStats.missing++;
+          throw new Error("SLIPSTREAM_POOL_NOT_FOUND");
+        }
+        slipstreamPoolPreflightStats.found++;
         const q = await contract.quoteExactInputSingle.staticCall({
           tokenIn: tokenIn.address, tokenOut: tokenOut.address, amountIn,
-          tickSpacing: Number(fee), sqrtPriceLimitX96: 0
+          tickSpacing, sqrtPriceLimitX96: 0
         }, { blockTag });
         result = q.amountOut ?? q[0];
       } else {
@@ -348,7 +385,7 @@ async function quote(venue, tokenIn, tokenOut, amountIn, fee, blockTag) {
         quoteFailureSamples.push({
           venue: venue.name, tokenIn: tokenIn.symbol ?? tokenIn.address,
           tokenOut: tokenOut.symbol ?? tokenOut.address, fee: fee?.fee ?? fee,
-          tickSpacing: fee?.tickSpacing ?? null, provider: endpointStats.endpoint,
+          tickSpacing: venue.type === "slipstream" ? Number(fee) : (fee?.tickSpacing ?? null), provider: endpointStats.endpoint,
           kind, message: String(error?.shortMessage ?? error?.reason ?? error?.message ?? error).slice(0, 240),
           revertData: typeof rawData === "string" ? rawData.slice(0, 138) : null
         });
@@ -363,7 +400,7 @@ async function quote(venue, tokenIn, tokenOut, amountIn, fee, blockTag) {
       }
       // A genuine missing-pool/revert result is not an RPC outage; don't waste
       // time asking every endpoint the same question.
-      if (kind === "no_pool_or_liquidity") break;
+      if (kind === "no_pool_or_liquidity" || (venue.type === "slipstream" && kind === "contract_revert")) break;
       if (attempt + 1 < quoteProviders.length) {
         quoteRetryStats.retries++;
         const baseDelay = kind === "rpc_rate_limited" ? 500 : kind === "rpc_transient" ? 300 : 150;
@@ -409,7 +446,7 @@ function classifyQuoteError(error) {
   ].filter(Boolean).join(" ").toLowerCase();
   if (/429|rate.?limit|too many requests|25\/second|request limit/.test(message)) return "rpc_rate_limited";
   if (/timeout|timed out|etimedout|econnreset|econnrefused|eai_again|socket hang up|failed to fetch|network_error|server_error|502|503|504|520|522|524/.test(message)) return "rpc_transient";
-  if (/v4_pool_not_initialized|poolnotinitialized|pool not initialized|pool does not exist|pool not found|insufficient liquidity|insufficient_output|no liquidity|zero_active_liquidity/.test(message)) return "no_pool_or_liquidity";
+  if (/slipstream_pool_not_found|slipstream_invalid_tick_spacing|v4_pool_not_initialized|poolnotinitialized|pool not initialized|pool does not exist|pool not found|insufficient liquidity|insufficient_output|no liquidity|zero_active_liquidity/.test(message)) return "no_pool_or_liquidity";
   // A generic eth_call revert can be endpoint-specific or have missing revert
   // data. Retry one alternate RPC before treating it as a genuine no-pool result.
   if (/call_exception|execution reverted|missing revert data/.test(message)) return "contract_revert";
@@ -975,7 +1012,7 @@ async function main() {
     gasLimitEstimate: cfg.gasLimitEstimate,
     stats: { ...stats, executionVenueStatus: Object.fromEntries(executionVenueStatus), feeEstimateFailureKinds, feeEstimateFailureSamples,
       quoteFailureKinds, quoteVenueStats, quoteRetryStats, quoteEndpointStats,
-      v4PreflightStats, quoteFailureSamples, quoteRpcEndpoints: quoteProviders.length },
+      v4PreflightStats, slipstreamPoolPreflightStats, quoteFailureSamples, quoteRpcEndpoints: quoteProviders.length },
     candidates: rows,
     discoveryOnlyCandidates: discoveryOnlyRows,
     threeHopDiscoveryCandidates,
