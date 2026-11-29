@@ -2,8 +2,6 @@
 name: Base Arbitrage Bot - All in One
 
 on:
-  schedule:
-    - cron: '*/10 * * * *'
   workflow_dispatch:
   push:
     branches: [main]
