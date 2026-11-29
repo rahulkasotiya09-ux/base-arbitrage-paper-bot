@@ -59,8 +59,16 @@ export async function verifyNewTokenSecurity(address) {
   const url = new URL(API);
   url.searchParams.set("contract_addresses", normalized.toLowerCase());
   const payload = await getGoPlusPayload(url);
-  const data = payload.result[normalized.toLowerCase()] ?? payload.result[normalized];
-  if (!data || typeof data !== "object") throw new Error("GoPlus has no security record for this token");
+  // GoPlus normally keys results by lowercase contract address, but
+  // normalize keys defensively so checksum/casing differences do not turn a
+  // valid authoritative response into a false "no record" rejection.
+  const resultEntries = Object.entries(payload.result);
+  const data = payload.result[normalized.toLowerCase()] ??
+    payload.result[normalized] ??
+    resultEntries.find(([key]) => key.toLowerCase() === normalized.toLowerCase())?.[1];
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    throw new Error("GoPlus has no security record for this token");
+  }
 
   const requireFlag = (key, expected) => {
     if (String(data[key] ?? "") !== expected) {
