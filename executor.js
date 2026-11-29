@@ -50,7 +50,7 @@ const aerodromeRouterAbi = [
   "function defaultFactory() view returns (address)",
   "function getAmountsOut(uint256 amountIn,tuple(address from,address to,bool stable,address factory)[] routes) view returns (uint256[] amounts)"
 ];
-const slipstreamQuoterAbi = ["function quoteExactInputSingleV3((address tokenIn,address tokenOut,uint256 amountIn,int24 tickSpacing,uint160 sqrtPriceLimitX96) params) returns (uint256 amountOut,uint160,uint32,uint256)"];
+const slipstreamQuoterAbi = ["function quoteExactInputSingle((address tokenIn,address tokenOut,uint256 amountIn,int24 tickSpacing,uint160 sqrtPriceLimitX96) params) returns (uint256 amountOut,uint160,uint32,uint256)"];
 async function freshQuote(venue, tokenIn, tokenOut, amountIn, fee) {
   if (venue.type === "v2") {
     const amounts = await new ethers.Contract(venue.router, routerAbi, provider).getAmountsOut(amountIn, [tokenIn, tokenOut]);
@@ -71,7 +71,7 @@ async function freshQuote(venue, tokenIn, tokenOut, amountIn, fee) {
     return amounts[1];
   }
   if (venue.type === "slipstream") {
-    const q = await new ethers.Contract(venue.quoter, slipstreamQuoterAbi, provider).quoteExactInputSingleV3.staticCall({
+    const q = await new ethers.Contract(venue.quoter, slipstreamQuoterAbi, provider).quoteExactInputSingle.staticCall({
       tokenIn, tokenOut, amountIn, tickSpacing: Number(fee), sqrtPriceLimitX96: 0
     });
     return q.amountOut ?? q[0];
@@ -186,6 +186,7 @@ async function main() {
         !["v2", "v3", "aerodrome", "slipstream", "v4"].includes(x.sellType) ||
         !x.buyRouter || !x.sellRouter || !x.intermediate ||
         !/^\d+$/.test(String(x.estimatedNetProfitRaw ?? "")) ||
+        buyVenue?.executionEnabled === false || sellVenue?.executionEnabled === false ||
         !buyVenue?.router || !sellVenue?.router ||
         buyVenue.router.toLowerCase() !== String(x.buyRouter).toLowerCase() ||
         sellVenue.router.toLowerCase() !== String(x.sellRouter).toLowerCase()) {
@@ -209,7 +210,7 @@ async function main() {
     if (!baseAllowed || (!tokenAllowed && !securityFresh) || !buyAllowed || !sellAllowed) return false;
     // Router type is validated by the deployed contract during the exact
     // estimateGas and eth_call simulation below. Avoid a flaky public getter
-    // here; only V2/V3 venues with live approval/factory checks are eligible.
+    // here; only config-enabled venues with live router approvals are eligible.
     return true;
   }))).filter(Boolean);
   compatible.sort((a, b) => {
@@ -219,7 +220,7 @@ async function main() {
   });
   const c = compatible[0];
   if (!c) {
-    console.log("No V2/V3 WETH candidate passed scanner filters and deployed router-approval checks; clean no-trade cycle.");
+    console.log("No execution-enabled WETH candidate passed scanner filters and deployed router-approval checks; clean no-trade cycle.");
     return;
   }
 
