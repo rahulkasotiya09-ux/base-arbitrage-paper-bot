@@ -33,6 +33,7 @@ const executor = new ethers.Contract(ethers.getAddress(process.env.EXECUTOR_ADDR
   "function setToken(address token,bool approved)",
   "function approvedRouter(address) view returns (bool)",
   "event ArbitrageCompleted(address indexed asset,address indexed intermediateToken,uint256 principal,uint256 premium,uint256 grossProfit)",
+  "event ProfitTransferred(address indexed asset,address indexed recipient,uint256 amount)",
   "function start(address asset,uint256 amount,(address intermediateToken,address buyRouter,address sellRouter,uint256 minIntermediateOut,uint256 minFinalOut,uint256 gasReserveInAsset,uint256 minProfit,uint256 deadline) route)",
   "function startV3(address asset,uint256 amount,(address intermediateToken,address buyRouter,address sellRouter,uint256 minIntermediateOut,uint256 minFinalOut,uint24 buyFee,uint24 sellFee,uint256 gasReserveInAsset,uint256 minProfit,uint256 deadline) route)",
   "function startV4(address asset,uint256 amount,(address intermediateToken,address buyRouter,address sellRouter,uint256 minIntermediateOut,uint256 minFinalOut,uint24 buyFee,uint24 sellFee,int24 buyTickSpacing,int24 sellTickSpacing,uint256 gasReserveInAsset,uint256 minProfit,uint256 deadline) route)",
@@ -514,12 +515,19 @@ async function main() {
   const l1FeeIsReceipt = receipt.l1Fee !== undefined && receipt.l1Fee !== null;
   const actualL1 = l1FeeIsReceipt ? receipt.l1Fee : await getL1Fee(tx.data ?? "0x");
   let grossProfit = null;
+  let profitTransfer = null;
   for (const log of receipt.logs) {
     if (log.address.toLowerCase() !== (await executor.getAddress()).toLowerCase()) continue;
     try {
       const parsed = executor.interface.parseLog(log);
       if (parsed?.name === "ArbitrageCompleted") grossProfit = parsed.args.grossProfit;
+      if (parsed?.name === "ProfitTransferred") {
+        profitTransfer = { recipient: parsed.args.recipient, amount: parsed.args.amount };
+      }
     } catch {}
+  }
+  if (!profitTransfer || profitTransfer.recipient.toLowerCase() !== wallet.address.toLowerCase()) {
+    throw new Error("Trade mined but automatic owner profit-transfer event is missing or recipient mismatch; do not treat this executor as payout-ready.");
   }
   const actualNet = grossProfit === null ? null : grossProfit - actualL2 - actualL1;
   const actualNetUsd = actualNet === null ? null :
@@ -531,6 +539,8 @@ async function main() {
     actualL1FeeWei: actualL1.toString(),
     l1FeeSource: l1FeeIsReceipt ? "receipt" : "post-receipt Base oracle estimate; verify independently",
     grossContractSurplusWeth: grossProfit === null ? null : ethers.formatEther(grossProfit),
+    automaticallyTransferredToWalletWeth: ethers.formatEther(profitTransfer.amount),
+    profitTransferRecipient: profitTransfer.recipient,
     estimatedNetProfitAfterL1AndL2Weth: actualNet === null ? null : ethers.formatEther(actualNet),
     estimatedNetProfitAfterL1AndL2Usd: actualNetUsd === null ? null : actualNetUsd.toFixed(6),
     minimumRequiredNetProfitUsd: Number(minProfitUsdCents) / 100,
