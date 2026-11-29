@@ -76,8 +76,36 @@ const L1_FEE_ORACLE = "0x420000000000000000000000000000000000000F";
 const L1_FEE_IFACE = new ethers.Interface(["function getL1Fee(bytes data) view returns (uint256)"]);
 const SCANNER_SLIPPAGE_BPS = BigInt(process.env.SLIPPAGE_BPS ?? "30");
 const SCANNER_GAS_BUFFER_BPS = BigInt(process.env.GAS_BUFFER_BPS ?? "20000");
+const MAX_QUOTE_AGE_BLOCKS = Number.isInteger(cfg.maxQuoteAgeBlocks) && cfg.maxQuoteAgeBlocks > 0
+  ? cfg.maxQuoteAgeBlocks : 5;
 const ceilDiv = (n, d) => (n + d - 1n) / d;
 let scannerMinimumProfitWeth = 1n;
+
+// The OP Stack GasPriceOracle.getL1Fee expects the unsigned RLP-serialized
+// transaction, not just the calldata. Build the exact unsigned transaction
+// (nonce, gas limit and fee fields included) so the L1 data fee is neither
+// omitted nor understated.
+const l1NonceCache = new Map();
+async function l1FeeForTx(tx, gasLimit, blockTag, feeData) {
+  let pending = l1NonceCache.get(blockTag);
+  if (!pending) {
+    pending = provider.getTransactionCount(scannerWallet.address, blockTag);
+    l1NonceCache.set(blockTag, pending);
+    pending.catch(() => l1NonceCache.delete(blockTag));
+  }
+  const unsigned = ethers.Transaction.from({
+    chainId: cfg.chainId, nonce: await pending, to: tx.to, value: tx.value ?? 0n,
+    data: tx.data ?? "0x", gasLimit,
+    ...(feeData.maxFeePerGas
+      ? { type: 2, maxFeePerGas: feeData.maxFeePerGas, maxPriorityFeePerGas: feeData.maxPriorityFeePerGas ?? 0n }
+      : { type: 0, gasPrice: feeData.gasPrice })
+  }).unsignedSerialized;
+  const raw = await provider.call({
+    to: L1_FEE_ORACLE, data: L1_FEE_IFACE.encodeFunctionData("getL1Fee", [unsigned])
+  }, blockTag);
+  return L1_FEE_IFACE.decodeFunctionResult("getL1Fee", raw)[0];
+}
+
 async function loadScannerMinimumProfit() {
   if (!cfg.ethUsdFeed || !scannerWallet || !scannerExecutor) throw new Error("Executor credentials/config unavailable for exact fee estimation");
   const feed = new ethers.Contract(cfg.ethUsdFeed, [
@@ -127,28 +155,21 @@ async function estimateCandidateExecutionFees(c, amountIn, midOut, baseOut, bloc
     : {gasPrice:feeData.gasPrice};
   const gasPriceCap = feeData.maxFeePerGas ?? feeData.gasPrice;
   if (!gasPriceCap) throw new Error("Missing gas price");
-  const l1 = async data => {
-    const call=L1_FEE_IFACE.encodeFunctionData("getL1Fee",[data ?? "0x"]);
-    const raw=await provider.call({to:L1_FEE_ORACLE,data:call},blockTag);
-    return L1_FEE_IFACE.decodeFunctionResult("getL1Fee",raw)[0];
-  };
   let gas=0n,l1Fee=0n,gasLimit=0n,reserve=1n,converged=false;
   for(let i=0;i<12;i++){
     const tx=await populate(route);
-    [gas,l1Fee]=await Promise.all([
-      provider.estimateGas({...tx,from:scannerWallet.address,...feeFields}), l1(tx.data)
-    ]);
+    gas=await provider.estimateGas({...tx,from:scannerWallet.address,...feeFields});
     gasLimit=ceilDiv(gas*120n,100n);
+    l1Fee=await l1FeeForTx(tx,gasLimit,blockTag,feeData);
     const next=ceilDiv((gasLimit*gasPriceCap+l1Fee)*SCANNER_GAS_BUFFER_BPS,10000n);
     if(next===reserve){converged=true;break;}
     reserve=next; route.gasReserveInAsset=reserve;
   }
   if(!converged) throw new Error("Executor fee reserve did not converge");
   const finalTx=await populate(route);
-  const [finalGas,finalL1]=await Promise.all([
-    provider.estimateGas({...finalTx,from:scannerWallet.address,...feeFields}),l1(finalTx.data)
-  ]);
+  const finalGas=await provider.estimateGas({...finalTx,from:scannerWallet.address,...feeFields});
   const finalLimit=ceilDiv(finalGas*120n,100n);
+  const finalL1=await l1FeeForTx(finalTx,finalLimit,blockTag,feeData);
   const finalReserve=ceilDiv((finalLimit*gasPriceCap+finalL1)*SCANNER_GAS_BUFFER_BPS,10000n);
   if(finalReserve!==route.gasReserveInAsset) throw new Error("Final calldata fee reserve changed");
   return {gas:finalGas,gasLimit:finalLimit,l2Cost:finalLimit*gasPriceCap,l1Fee:finalL1,reserve:finalReserve,gasPriceCap};
@@ -358,15 +379,9 @@ async function estimateDiscoveredApprovalReserve(tokenAddress, blockTag, feeData
         : { gasPrice: feeData.gasPrice };
       const gasPriceCap = feeData.maxFeePerGas ?? feeData.gasPrice;
       if (!gasPriceCap) throw new Error("Missing gas price for discovered-token approval estimate");
-      const [gas, rawL1] = await Promise.all([
-        provider.estimateGas({ ...tx, from: scannerWallet.address, ...feeFields }),
-        provider.call({
-          to: L1_FEE_ORACLE,
-          data: L1_FEE_IFACE.encodeFunctionData("getL1Fee", [tx.data ?? "0x"])
-        }, blockTag)
-      ]);
-      const l1Fee = L1_FEE_IFACE.decodeFunctionResult("getL1Fee", rawL1)[0];
+      const gas = await provider.estimateGas({ ...tx, from: scannerWallet.address, ...feeFields });
       const gasLimit = ceilDiv(gas * 120n, 100n);
+      const l1Fee = await l1FeeForTx(tx, gasLimit, blockTag, feeData);
       return ceilDiv((gasLimit * gasPriceCap + l1Fee) * SCANNER_GAS_BUFFER_BPS, 10000n);
     })();
     discoveredApprovalReserveCache.set(key, pending);
@@ -656,15 +671,15 @@ async function main() {
   await runBounded(tasks, SCAN_CONCURRENCY, async task => {
     const { amounts, baseToken, midName, midToken, amountText, amountIn, buy, sell, buyFee, sellFee } = task;
     stats.routeQuotesAttempted++;
-    const midOut = await cachedQuote(buy, baseToken, midToken, amountIn, buyFee, block);
+    let midOut = await cachedQuote(buy, baseToken, midToken, amountIn, buyFee, block);
     if (midOut === null || midOut === 0n) { stats.quoteFailures++; return; }
     stats.routeQuotesAttempted++;
-    const baseOut = await cachedQuote(sell, midToken, baseToken, midOut, sellFee, block);
+    let baseOut = await cachedQuote(sell, midToken, baseToken, midOut, sellFee, block);
     if (baseOut === null) { stats.quoteFailures++; return; }
     const premium = amountIn * premiumBps / 10000n;
     const amountOwed = amountIn + premium;
     if (baseOut <= amountOwed) { stats.rejectedBeforeGas++; return; }
-    const gross = baseOut - amountOwed;
+    let gross = baseOut - amountOwed;
     // Avoid sending obviously sub-minimum gross routes into executor fee estimation.
     // This is only an early rejection; the executor still independently re-quotes
     // and enforces the full on-chain gas-reserve + minimum-profit condition.
@@ -704,9 +719,29 @@ async function main() {
       recordCompatibilityRejection(row, uniqueReasons);
       return;
     }
+    // Quote freshness (maxQuoteAgeBlocks). A full scan takes minutes, so a
+    // candidate found at the scan block is usually older than the allowed age
+    // by the time it is found. Re-quote both legs together at one current
+    // block; keep the candidate only if it is still above the profit floor.
+    let quoteBlock = block;
+    const headAtCandidate = await provider.getBlockNumber();
+    if (headAtCandidate - block > MAX_QUOTE_AGE_BLOCKS) {
+      const freshMid = await quote(buy, baseToken, midToken, amountIn, buyFee, headAtCandidate);
+      const freshBase = freshMid ? await quote(sell, midToken, baseToken, freshMid, sellFee, headAtCandidate) : null;
+      if (!freshMid || !freshBase || freshBase <= amountOwed ||
+          freshBase - amountOwed <= scannerMinimumProfitWeth) {
+        stats.staleQuoteRejections = (stats.staleQuoteRejections ?? 0) + 1;
+        return;
+      }
+      midOut = freshMid;
+      baseOut = freshBase;
+      gross = freshBase - amountOwed;
+      quoteBlock = headAtCandidate;
+      stats.staleQuoteRefreshed = (stats.staleQuoteRefreshed ?? 0) + 1;
+    }
     let feeEstimate;
     try {
-      feeEstimate = await estimateCandidateExecutionFees({midToken,buy,sell,buyFee,sellFee},amountIn,midOut,baseOut,block,feeData);
+      feeEstimate = await estimateCandidateExecutionFees({midToken,buy,sell,buyFee,sellFee},amountIn,midOut,baseOut,quoteBlock,feeData);
     } catch (error) {
       const errorText = [
         error?.shortMessage, error?.reason, error?.message,
@@ -741,7 +776,7 @@ async function main() {
     let discoveredApprovalReserve = 0n;
     if (midToken.newlyDiscovered) {
       try {
-        discoveredApprovalReserve = await estimateDiscoveredApprovalReserve(midToken.address, block, feeData);
+        discoveredApprovalReserve = await estimateDiscoveredApprovalReserve(midToken.address, quoteBlock, feeData);
       } catch (error) {
         stats.executionFeeEstimateFailures = (stats.executionFeeEstimateFailures ?? 0) + 1;
         const code = String(error?.code ?? error?.name ?? "approval_fee_estimate_error").slice(0, 48);
@@ -761,9 +796,16 @@ async function main() {
     }
     const net = gross - gasCostBase - discoveredApprovalReserve;
     if (net > 0n) {
+      // Final freshness gate: fee estimation takes time, so confirm the quotes
+      // used for this candidate are still within maxQuoteAgeBlocks.
+      const headAtAccept = await provider.getBlockNumber();
+      if (headAtAccept - quoteBlock > MAX_QUOTE_AGE_BLOCKS) {
+        stats.staleQuoteRejections = (stats.staleQuoteRejections ?? 0) + 1;
+        return;
+      }
       stats.profitableIndicative++;
       rows.push({
-        block, base: amounts.token, intermediate: midName, newlyDiscovered: Boolean(midToken.discoveryOnly), amountIn: amountText,
+        block: quoteBlock, base: amounts.token, intermediate: midName, newlyDiscovered: Boolean(midToken.discoveryOnly), amountIn: amountText,
         buyVenue: buy.name, buyType: buy.type, buyFee,
         sellVenue: sell.name, sellType: sell.type, sellFee,
         buyRouter: buy.router,
@@ -792,7 +834,7 @@ async function main() {
         gasPriceWei: feeEstimate.gasPriceCap.toString(),
         gasAdjusted: true,
         routeSpecificGasEstimate: true,
-        quoteBlock: block,
+        quoteBlock,
         executionStatus: "requires_executor_validation",
         note: "Executor-compatible route only; not execution-ready until on-chain token/router approvals, fresh quotes, full gas accounting, and exact transaction simulation all pass."
       });
@@ -865,6 +907,15 @@ async function main() {
     const bv = ethers.parseUnits(b.estimatedNetProfit, cfg.tokens[b.base].decimals);
     return av === bv ? 0 : (av > bv ? -1 : 1);
   });
+  // Remove equivalent duplicate routes (same intermediate token, venues and
+  // fee tiers at different trade sizes). Rows are already sorted by net profit,
+  // so the first row per route identity is the best valid one.
+  const bestByRoute = new Map();
+  for (const r of rows) {
+    const key = [r.intermediateAddress.toLowerCase(), r.buyVenue, feeKey(r.buyFee), r.sellVenue, feeKey(r.sellFee)].join(":");
+    if (!bestByRoute.has(key)) bestByRoute.set(key, r);
+  }
+  rows.splice(0, rows.length, ...bestByRoute.values());
   const output = {
     chainId: cfg.chainId, block, checkedAt: new Date().toISOString(),
     flashLoanPremiumBps: premiumBps.toString(),
