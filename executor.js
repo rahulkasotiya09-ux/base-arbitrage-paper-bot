@@ -101,7 +101,7 @@ const priceFeedAbi = [
 ];
 const slip = BigInt(process.env.SLIPPAGE_BPS ?? "30");
 const buffer = BigInt(process.env.GAS_BUFFER_BPS ?? "20000");
-const minProfitUsdCents = BigInt(cfg.minProfitUsdCents ?? 1);
+const minProfitUsdMicros = BigInt(cfg.minProfitUsdMicros ?? (BigInt(cfg.minProfitUsdCents ?? 1) * 10000n));
 const minOut = x => x * (10000n - slip) / 10000n;
 const ceilDiv = (n, d) => (n + d - 1n) / d;
 
@@ -112,8 +112,8 @@ async function getL1Fee(data) {
 }
 
 async function getMinimumProfitWeth() {
-  if (!Number.isSafeInteger(Number(minProfitUsdCents)) || minProfitUsdCents < 1n) {
-    throw new Error("Minimum profit must be at least one USD cent");
+  if (minProfitUsdMicros <= 10000n) {
+    throw new Error("Minimum net profit must be strictly greater than $0.01 USD");
   }
   const feedAddress = ethers.getAddress(cfg.ethUsdFeed);
   const feed = new ethers.Contract(feedAddress, priceFeedAbi, provider);
@@ -131,7 +131,7 @@ async function getMinimumProfitWeth() {
   }
   const scale = 10n ** BigInt(decimals);
   // Convert the configured USD-cent floor to WETH wei, rounding upward.
-  const minimumWethWei = ceilDiv(minProfitUsdCents * 10n ** 18n * scale, 100n * answer);
+  const minimumWethWei = ceilDiv(minProfitUsdMicros * 10n ** 18n * scale, 1000000n * answer);
   return { minimumWethWei, ethUsdAnswer: answer.toString(), feedDecimals: Number(decimals), updatedAt: updatedAt.toString() };
 }
 
@@ -506,7 +506,7 @@ async function main() {
   const report = {
     mode: LIVE ? "LIVE — only if explicitly enabled" : "SIMULATION ONLY",
     candidate: { amount: c.amountIn, intermediate: c.intermediate, buy: c.buyVenue, sell: c.sellVenue, quoteBlock },
-    minimumNetProfitUsd: `${(minProfitUsdCents / 100n).toString()}.${(minProfitUsdCents % 100n).toString().padStart(2, "0")}`,
+    minimumNetProfitUsd: `${(minProfitUsdMicros / 1000000n).toString()}.${(minProfitUsdMicros % 1000000n).toString().padStart(6, "0")}`,
     minimumNetProfitWeth: ethers.formatEther(effectiveMinimumProfitWeth),
     discoveredTokenApprovalBufferedCostWeth: ethers.formatEther(discoveredApprovalCostWeth),
     ethUsdAnswer: price.ethUsdAnswer,
@@ -569,7 +569,7 @@ async function main() {
     profitTransferRecipient: profitTransfer.recipient,
     estimatedNetProfitAfterL1AndL2Weth: actualNet === null ? null : ethers.formatEther(actualNet),
     estimatedNetProfitAfterL1AndL2Usd: actualNetUsd === null ? null : actualNetUsd.toFixed(6),
-    minimumRequiredNetProfitUsd: Number(minProfitUsdCents) / 100,
+    minimumRequiredNetProfitUsd: Number(minProfitUsdMicros) / 1000000,
     note: "The contract's gas reserve is a pre-trade safety threshold, not a fee paid by the contract. EOA gas is deducted here from gross contract surplus. If L1 fee came from the oracle fallback, the net figure is an estimate, not an exact historical receipt value."
   }, null, 2));
 }
