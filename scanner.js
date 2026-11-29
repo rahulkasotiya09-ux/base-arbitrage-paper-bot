@@ -89,7 +89,9 @@ async function loadScannerMinimumProfit() {
   if (description.trim().toUpperCase() !== "ETH / USD" || answer <= 0n || updatedAt === 0n ||
       answeredInRound < roundId || now < updatedAt || now - updatedAt > BigInt(cfg.maxEthUsdPriceAgeSeconds ?? 1800))
     throw new Error("ETH/USD feed invalid or stale; refusing scanner profitability estimates");
-  scannerMinimumProfitWeth = ceilDiv(BigInt(cfg.minProfitUsdCents ?? 1) * 10n ** 18n * 10n ** BigInt(decimals), answer * 100n);
+  const minimumProfitUsdMicros = BigInt(cfg.minProfitUsdMicros ?? (BigInt(cfg.minProfitUsdCents ?? 1) * 10000n));
+  if (minimumProfitUsdMicros <= 10000n) throw new Error("Minimum net profit must be strictly greater than $0.01 USD");
+  scannerMinimumProfitWeth = ceilDiv(minimumProfitUsdMicros * 10n ** 18n * 10n ** BigInt(decimals), answer * 1000000n);
 }
 async function estimateCandidateExecutionFees(c, amountIn, midOut, baseOut, blockTag, feeData) {
   if (!["v2","v3","v4","aerodrome","slipstream"].includes(c.buy.type) ||
