@@ -13,7 +13,7 @@ const MIN_VOLUME_24H_USD = 500;
 const MIN_POOL_AGE_MS = 60000;
 const MAX_CANDIDATES = 200;
 // Serialize metadata RPC calls to avoid bursts against the Base RPC endpoint.
-const DISCOVERY_CONCURRENCY = 1;
+const DISCOVERY_CONCURRENCY = 3;
 const GECKO_NEW_POOL_PAGES = 5;
 const known = new Set([
   "0x4200000000000000000000000000000000000006",
