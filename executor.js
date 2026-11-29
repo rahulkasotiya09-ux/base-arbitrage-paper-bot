@@ -175,7 +175,8 @@ async function main() {
     const buyVenue = venueByName.get(x.buyVenue);
     const sellVenue = venueByName.get(x.sellVenue);
     if (x.base !== "WETH" || x.executorCompatible !== true ||
-        !["v2", "v3"].includes(x.buyType) || !["v2", "v3"].includes(x.sellType) ||
+        !["v2", "v3", "aerodrome", "slipstream", "v4"].includes(x.buyType) ||
+        !["v2", "v3", "aerodrome", "slipstream", "v4"].includes(x.sellType) ||
         !x.buyRouter || !x.sellRouter || !x.intermediate ||
         !/^\d+$/.test(String(x.estimatedNetProfitRaw ?? "")) ||
         !buyVenue?.router || !sellVenue?.router ||
@@ -274,18 +275,23 @@ async function main() {
     { addr: sell, venue: cfg.venues.find(v => v.router?.toLowerCase() === sell.toLowerCase()), boundFactory: sellFactoryOnchain, legFee: c.sellFee }
   ];
   for (const { addr, venue, boundFactory, legFee } of selectedVenues) {
-    if (!venue || !["v2", "v3"].includes(venue.type)) {
-      throw new Error("Deployed executor supports only V2 and Uniswap V3 router types");
+    if (!venue || !["v2", "v3", "aerodrome", "slipstream", "v4"].includes(venue.type)) {
+      throw new Error("Unsupported execution venue type");
     }
     const code = await provider.getCode(addr);
     if (code === "0x") throw new Error("Configured execution venue has no deployed code");
+    if (venue.type === "v4") {
+      const manager = await executor.poolManager();
+      if (manager.toLowerCase() !== cfg.poolManager.toLowerCase() ||
+          addr.toLowerCase() !== cfg.poolManager.toLowerCase()) {
+        throw new Error("Uniswap V4 PoolManager binding mismatch");
+      }
+      // The singleton PoolManager has no routerFactory entry; zero is expected.
+      continue;
+    }
     if (!venue.factory || boundFactory.toLowerCase() !== venue.factory.toLowerCase()) {
       throw new Error("Router factory binding failed");
     }
-    // Do not depend on the failing public routerType getter. For V2, verify
-    // the router's live factory. For V3, verify the configured factory and
-    // selected pool. The subsequent exact estimateGas + eth_call invokes
-    // Aave and the deployed contract's internal routerType check atomically.
     if (venue.type === "v2") {
       const factory = await new ethers.Contract(addr, routerAbi, provider).factory();
       if (factory.toLowerCase() !== venue.factory.toLowerCase()) throw new Error("V2 router factory mismatch");
@@ -295,6 +301,19 @@ async function main() {
       const pool = await new ethers.Contract(venue.factory, ["function getPool(address,address,uint24) view returns (address)"], provider)
         .getPool(asset, intermediate, fee);
       if (pool === ethers.ZeroAddress || await provider.getCode(pool) === "0x") throw new Error("Configured V3 factory has no deployed pool for selected token pair/fee");
+    } else if (venue.type === "aerodrome") {
+      const factory = await new ethers.Contract(addr, ["function defaultFactory() view returns (address)"], provider).defaultFactory();
+      if (factory.toLowerCase() !== venue.factory.toLowerCase()) throw new Error("Aerodrome router factory mismatch");
+      const pool = await new ethers.Contract(venue.factory, ["function getPool(address,address,bool) view returns (address)"], provider)
+        .getPool(asset, intermediate, Boolean(legFee));
+      if (pool === ethers.ZeroAddress || await provider.getCode(pool) === "0x") throw new Error("Aerodrome pool missing for selected pair/stable mode");
+    } else if (venue.type === "slipstream") {
+      const factory = await new ethers.Contract(addr, ["function factory() view returns (address)"], provider).factory();
+      if (factory.toLowerCase() !== venue.factory.toLowerCase()) throw new Error("Slipstream router factory mismatch");
+      const spacing = Number(legFee);
+      const pool = await new ethers.Contract(venue.factory, ["function getPool(address,address,int24) view returns (address)"], provider)
+        .getPool(asset, intermediate, spacing);
+      if (pool === ethers.ZeroAddress || await provider.getCode(pool) === "0x") throw new Error("Slipstream pool missing for selected pair/tick spacing");
     }
   }
   for (const token of [asset, intermediate]) {
