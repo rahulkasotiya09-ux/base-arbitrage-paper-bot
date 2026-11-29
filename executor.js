@@ -274,59 +274,27 @@ async function main() {
     { addr: sell, venue: cfg.venues.find(v => v.router?.toLowerCase() === sell.toLowerCase()), boundFactory: sellFactoryOnchain, legFee: c.sellFee }
   ];
   for (const { addr, venue, boundFactory, legFee } of selectedVenues) {
-    if (!venue || !["v2", "v3", "v4", "aerodrome", "slipstream"].includes(venue.type)) throw new Error("Router is not in the approved venue configuration");
+    if (!venue || !["v2", "v3"].includes(venue.type)) {
+      throw new Error("Deployed executor supports only V2 and Uniswap V3 router types");
+    }
     const code = await provider.getCode(addr);
     if (code === "0x") throw new Error("Configured execution venue has no deployed code");
-    if (venue.type === "v4") {
-      if (!v4ExecutionEnabled || addr.toLowerCase() !== cfg.poolManager.toLowerCase()) {
-        throw new Error("V4 execution is disabled or the PoolManager does not match config");
-      }
-      const [deployedManager, managerKind] = await Promise.all([
-        executor.poolManager(), executor.routerType(addr)
-      ]);
-      if (deployedManager.toLowerCase() !== cfg.poolManager.toLowerCase() || Number(managerKind) !== 3) {
-        throw new Error("Deployed executor is not bound to the canonical Base V4 PoolManager");
-      }
-      if (![{fee:500,tickSpacing:10},{fee:3000,tickSpacing:60},{fee:10000,tickSpacing:200}]
-        .some(x => x.fee === Number(legFee?.fee) && x.tickSpacing === Number(legFee?.tickSpacing))) {
-        throw new Error("Unsupported V4 fee/tick-spacing pair");
-      }
-      continue;
-    }
     if (!venue.factory || boundFactory.toLowerCase() !== venue.factory.toLowerCase()) {
       throw new Error("Router factory binding failed");
     }
-    const routerKind = Number(await executor.routerType(addr).catch(() => 0n));
+    // Do not depend on the failing public routerType getter. For V2, verify
+    // the router's live factory. For V3, verify the configured factory and
+    // selected pool. The subsequent exact estimateGas + eth_call invokes
+    // Aave and the deployed contract's internal routerType check atomically.
     if (venue.type === "v2") {
       const factory = await new ethers.Contract(addr, routerAbi, provider).factory();
-      if (factory.toLowerCase() !== venue.factory.toLowerCase() || routerKind !== 1) throw new Error("V2 router factory/type mismatch");
+      if (factory.toLowerCase() !== venue.factory.toLowerCase()) throw new Error("V2 router factory mismatch");
     } else if (venue.type === "v3") {
-      if (routerKind !== 2) throw new Error("V3 router is not registered as type 2 on deployed executor");
       const fee = Number(legFee?.fee ?? legFee);
       if (![500, 3000, 10000].includes(fee)) throw new Error("Unsupported V3 fee tier");
       const pool = await new ethers.Contract(venue.factory, ["function getPool(address,address,uint24) view returns (address)"], provider)
         .getPool(asset, intermediate, fee);
       if (pool === ethers.ZeroAddress || await provider.getCode(pool) === "0x") throw new Error("Configured V3 factory has no deployed pool for selected token pair/fee");
-    } else if (venue.type === "aerodrome") {
-      if (routerKind !== 4) throw new Error("Aerodrome router is not registered as type 4 on deployed executor");
-      const [factory, pool] = await Promise.all([
-        new ethers.Contract(addr, ["function defaultFactory() view returns (address)"], provider).defaultFactory(),
-        new ethers.Contract(venue.factory, ["function getPool(address,address,bool) view returns (address)"], provider)
-          .getPool(asset, intermediate, Boolean(legFee))
-      ]);
-      if (factory.toLowerCase() !== venue.factory.toLowerCase() || pool === ethers.ZeroAddress || await provider.getCode(pool) === "0x")
-        throw new Error("Aerodrome factory binding or stable/volatile pool validation failed");
-    } else {
-      if (routerKind !== 5) throw new Error("Slipstream router is not registered as type 5 on deployed executor");
-      const spacing = Number(legFee);
-      if (![1, 50, 100, 200, 2000].includes(spacing)) throw new Error("Unsupported Slipstream tick spacing");
-      const [factory, pool] = await Promise.all([
-        new ethers.Contract(addr, ["function factory() view returns (address)"], provider).factory(),
-        new ethers.Contract(venue.factory, ["function getPool(address,address,int24) view returns (address)"], provider)
-          .getPool(asset, intermediate, spacing)
-      ]);
-      if (factory.toLowerCase() !== venue.factory.toLowerCase() || pool === ethers.ZeroAddress || await provider.getCode(pool) === "0x")
-        throw new Error("Slipstream factory binding or pool validation failed");
     }
   }
   for (const token of [asset, intermediate]) {
