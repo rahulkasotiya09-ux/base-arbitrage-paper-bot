@@ -363,12 +363,8 @@ async function main() {
     throw new Error("Live executor only supports the configured wrapped-native asset as the gas-reserve denomination");
   }
 
-  const allowedAmounts = (cfg.scanAmounts ?? [])
-    .filter(x => x.token === "WETH")
-    .flatMap(x => x.amounts.map(String));
-  if (!allowedAmounts.includes(String(c.amountIn))) {
-    throw new Error("Candidate loan amount is not in the configured scan allowlist");
-  }
+  // Candidate size may be the dynamically discovered Aave liquidity maximum,
+  // so enforce the live on-chain liquidity ceiling below rather than a static list.
   const amount = ethers.parseUnits(c.amountIn, base.decimals);
   if (amount <= 0n) throw new Error("Candidate amount must be positive");
 
