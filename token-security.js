@@ -38,7 +38,9 @@ async function getGoPlusPayload(url) {
       if (attempt < 4) await sleep(Math.min(2000 * (2 ** attempt), 16000));
     } catch (error) {
       lastError = error;
-      if (/no authoritative result/.test(String(error.message))) throw error;
+      // Non-retryable failures (authoritative-result errors and non-429 4xx
+      // HTTP errors) are thrown immediately instead of being retried.
+      if (/no authoritative result|security API HTTP/.test(String(error.message))) throw error;
       if (attempt < 4) await sleep(Math.min(1000 * (2 ** attempt), 12000));
     }
   }
