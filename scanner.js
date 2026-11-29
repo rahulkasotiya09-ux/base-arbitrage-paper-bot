@@ -780,6 +780,7 @@ async function main() {
   ).balanceOf(poolAddress, { blockTag: block });
   await runBounded(triangleTasks, Math.min(2, SCAN_CONCURRENCY), async task => {
     threeHopStats.routesTested++;
+    if (task.amountIn > reserveBalanceForDiscovery) return;
     const feeA = feeOptions(task.venueA)[0];
     const feeB = feeOptions(task.venueB)[0];
     const feeC = feeOptions(task.venueC)[0];
