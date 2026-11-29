@@ -23,7 +23,7 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function fetchJson(url, headers = {}) {
   let lastError;
-  for (let attempt = 0; attempt < 4; attempt++) {
+  for (let attempt = 0; attempt < 6; attempt++) {
     try {
       const response = await fetch(url, { headers, signal: AbortSignal.timeout(15000) });
       if (!response.ok) {
@@ -32,13 +32,13 @@ async function fetchJson(url, headers = {}) {
         lastError = error;
         const retryAfter = Number(response.headers.get("retry-after"));
         await sleep(Number.isFinite(retryAfter) && retryAfter > 0
-          ? Math.min(15000, retryAfter * 1000) : Math.min(8000, 500 * (2 ** attempt)));
+          ? Math.min(20000, retryAfter * 1000) : Math.min(15000, 1000 * (2 ** attempt)));
         continue;
       }
       return await response.json();
     } catch (error) {
       lastError = error;
-      if (attempt < 3) await sleep(Math.min(5000, 400 * (2 ** attempt)));
+      if (attempt < 5) await sleep(Math.min(10000, 750 * (2 ** attempt)));
     }
   }
   throw lastError ?? new Error("HTTP request failed");
@@ -121,6 +121,47 @@ async function main() {
     } catch (error) {
       sourceStats.geckoPagesFailed++;
       console.warn("GeckoTerminal page " + page + " failed: " + error.message);
+    }
+  }
+
+  // If GeckoTerminal throttles pagination, query DexScreener's Base
+  // token-pairs endpoint for configured assets as an independent pool source.
+  // These are real pair records; token profiles/boosts remain leads only.
+  sourceStats.dexscreenerPairFallbackPools = 0;
+  if (sourceStats.geckoPagesFailed > 0) {
+    const cfg = JSON.parse(fs.readFileSync(new URL("./config.json", import.meta.url), "utf8"));
+    const configuredTokens = [...new Set(Object.values(cfg.tokens ?? {}).map(t => t.address).filter(Boolean))];
+    for (const tokenAddress of configuredTokens) {
+      try {
+        const pairs = await fetchJson("https://api.dexscreener.com/token-pairs/v1/base/" + tokenAddress);
+        for (const pair of Array.isArray(pairs) ? pairs : []) {
+          const base = pair.baseToken ?? {}, quote = pair.quoteToken ?? {};
+          const poolAddress = pair.pairAddress;
+          if (!ethers.isAddress(poolAddress) || !ethers.isAddress(base.address ?? "") ||
+              !ethers.isAddress(quote.address ?? "")) continue;
+          const liquidityUsd = Number(pair.liquidity?.usd ?? 0);
+          const volume24hUsd = Number(pair.volume?.h24 ?? 0);
+          if (liquidityUsd < LIQUIDITY_FLOOR || volume24hUsd < VOLUME_FLOOR) continue;
+          const dex = String(pair.dexId ?? "unknown").toLowerCase();
+          const key = poolAddress.toLowerCase();
+          if (!pools.has(key)) {
+            pools.set(key, {
+              poolAddress: ethers.getAddress(poolAddress), dexId: dex,
+              baseToken: ethers.getAddress(base.address), baseSymbol: base.symbol ?? null,
+              quoteToken: ethers.getAddress(quote.address), quoteSymbol: quote.symbol ?? null,
+              liquidityUsd, volume24hUsd, poolCreatedAt: pair.pairCreatedAt ?? null,
+              source: "dexscreener_token_pairs_fallback"
+            });
+            dexCounts[dex] = (dexCounts[dex] ?? 0) + 1;
+            sourceStats.dexscreenerPairFallbackPools++;
+          }
+          if (pools.size >= POOL_LIMIT) break;
+        }
+      } catch (error) {
+        console.warn("DexScreener pair fallback failed for " + tokenAddress + ": " + error.message);
+      }
+      if (pools.size >= POOL_LIMIT) break;
+      await sleep(250);
     }
   }
 
