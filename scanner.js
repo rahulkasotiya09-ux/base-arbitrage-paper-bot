@@ -25,7 +25,8 @@ const scannerExecutor = process.env.EXECUTOR_ADDRESS && scannerWallet ? new ethe
     "function poolManager() view returns (address)",
     "function routerType(address) view returns (uint8)",
     "function routerFactory(address) view returns (address)",
-    "function approvedRouter(address) view returns (bool)"
+    "function approvedRouter(address) view returns (bool)",
+    "function setToken(address token,bool approved)"
   ], scannerWallet) : null;
 // Keep quote traffic off a single public RPC. Optional private/provider endpoints can
 // be supplied through RPC_FALLBACK_URLS (comma-separated); public Base endpoints are
@@ -186,6 +187,7 @@ try {
         decimals: token.decimals,
         discoveryOnly: false,
         securityPassed: true,
+        newlyDiscovered: true,
         liquidityUsd: Number(token.liquidityUsd ?? 0)
       };
     }
@@ -342,6 +344,35 @@ async function quote(venue, tokenIn, tokenOut, amountIn, fee, blockTag) {
   venueStats.failures++;
   venueStats.failureKinds[kind] = (venueStats.failureKinds[kind] ?? 0) + 1;
   return null;
+}
+
+const discoveredApprovalReserveCache = new Map();
+async function estimateDiscoveredApprovalReserve(tokenAddress, blockTag, feeData) {
+  const key = tokenAddress.toLowerCase() + ":" + blockTag;
+  if (!discoveredApprovalReserveCache.has(key)) {
+    const pending = (async () => {
+      if (await scannerExecutor.approvedToken(tokenAddress, { blockTag })) return 0n;
+      const tx = await scannerExecutor.setToken.populateTransaction(tokenAddress, true);
+      const feeFields = feeData.maxFeePerGas
+        ? { maxFeePerGas: feeData.maxFeePerGas, maxPriorityFeePerGas: feeData.maxPriorityFeePerGas ?? 0n }
+        : { gasPrice: feeData.gasPrice };
+      const gasPriceCap = feeData.maxFeePerGas ?? feeData.gasPrice;
+      if (!gasPriceCap) throw new Error("Missing gas price for discovered-token approval estimate");
+      const [gas, rawL1] = await Promise.all([
+        provider.estimateGas({ ...tx, from: scannerWallet.address, ...feeFields }),
+        provider.call({
+          to: L1_FEE_ORACLE,
+          data: L1_FEE_IFACE.encodeFunctionData("getL1Fee", [tx.data ?? "0x"])
+        }, blockTag)
+      ]);
+      const l1Fee = L1_FEE_IFACE.decodeFunctionResult("getL1Fee", rawL1)[0];
+      const gasLimit = ceilDiv(gas * 120n, 100n);
+      return ceilDiv((gasLimit * gasPriceCap + l1Fee) * SCANNER_GAS_BUFFER_BPS, 10000n);
+    })();
+    discoveredApprovalReserveCache.set(key, pending);
+    pending.catch(() => discoveredApprovalReserveCache.delete(key));
+  }
+  return discoveredApprovalReserveCache.get(key);
 }
 
 function classifyQuoteError(error) {
@@ -707,11 +738,28 @@ async function main() {
     const l2GasCostBase = feeEstimate.l2Cost;
     const l1DataFeeBase = feeEstimate.l1Fee;
     const gasCostBase = l2GasCostBase + l1DataFeeBase;
-    if (gross <= feeEstimate.reserve || gross <= gasCostBase + scannerMinimumProfitWeth) {
+    let discoveredApprovalReserve = 0n;
+    if (midToken.newlyDiscovered) {
+      try {
+        discoveredApprovalReserve = await estimateDiscoveredApprovalReserve(midToken.address, block, feeData);
+      } catch (error) {
+        stats.executionFeeEstimateFailures = (stats.executionFeeEstimateFailures ?? 0) + 1;
+        const code = String(error?.code ?? error?.name ?? "approval_fee_estimate_error").slice(0, 48);
+        feeEstimateFailureKinds[code] = (feeEstimateFailureKinds[code] ?? 0) + 1;
+        if (feeEstimateFailureSamples.length < 5) feeEstimateFailureSamples.push({
+          code, message: String(error?.shortMessage ?? error?.reason ?? error?.message ?? error).slice(0, 180),
+          phase: "discovered_token_approval_fee_estimate", token: midToken.address
+        });
+        return;
+      }
+    }
+    const requiredProfitWeth = scannerMinimumProfitWeth + discoveredApprovalReserve;
+    if (gross <= feeEstimate.reserve + requiredProfitWeth ||
+        gross <= gasCostBase + requiredProfitWeth) {
       stats.rejectedAfterGas++;
       return;
     }
-    const net = gross - gasCostBase;
+    const net = gross - gasCostBase - discoveredApprovalReserve;
     if (net > 0n) {
       stats.profitableIndicative++;
       rows.push({
@@ -733,6 +781,7 @@ async function main() {
         estimatedGasCost: ethers.formatUnits(gasCostBase, baseToken.decimals),
         estimatedL2GasCost: ethers.formatUnits(l2GasCostBase, baseToken.decimals),
         estimatedL1DataFee: ethers.formatUnits(l1DataFeeBase, baseToken.decimals),
+        estimatedDiscoveredTokenApprovalReserve: ethers.formatUnits(discoveredApprovalReserve, baseToken.decimals),
         measuredExecutorGas: feeEstimate.gas.toString(),
         transactionGasLimitWith20PercentHeadroom: feeEstimate.gasLimit.toString(),
         bufferedGasReserve: ethers.formatUnits(feeEstimate.reserve, baseToken.decimals),
