@@ -99,6 +99,7 @@ contract AaveV3FlashArb {
         uint256 premium,
         uint256 grossProfit
     );
+    event ProfitTransferred(address indexed asset, address indexed recipient, uint256 amount);
 
     modifier onlyOwner() {
         require(msg.sender == owner, "NOT_OWNER");
@@ -199,9 +200,19 @@ contract AaveV3FlashArb {
         pool.flashLoanSimple(address(this), asset, amount, abi.encode(route), 0);
 
         uint256 requiredResidual = startingBalance + route.gasReserveInAsset + route.minProfit;
-        require(IERC20(asset).balanceOf(address(this)) >= requiredResidual, "POST_REPAYMENT_PROFIT_CHECK");
+        uint256 finalBalance = IERC20(asset).balanceOf(address(this));
+        require(finalBalance >= requiredResidual, "POST_REPAYMENT_PROFIT_CHECK");
         require(IERC20(asset).allowance(address(this), address(pool)) == 0, "POOL_ALLOWANCE_NOT_CLEARED");
         require(callbackSeen, "NO_CALLBACK");
+
+        // Preserve any pre-existing executor balance and transfer only the
+        // surplus earned by this completed flash-loan cycle to the owner.
+        uint256 profit = finalBalance - startingBalance;
+        if (profit > 0) {
+            _safeTransfer(asset, owner, profit);
+            require(IERC20(asset).balanceOf(address(this)) == startingBalance, "PROFIT_TRANSFER_MISMATCH");
+            emit ProfitTransferred(asset, owner, profit);
+        }
 
         active = false;
         loanAsset = address(0);
@@ -296,6 +307,14 @@ contract AaveV3FlashArb {
         actualAmountOut = outputAfter - outputBefore;
         require(actualAmountOut >= minOut, "INSUFFICIENT_RECEIVED");
         _safeApprove(tokenIn, router, 0);
+    }
+
+    function _safeTransfer(address token, address to, uint256 value) internal {
+        require(token.code.length > 0 && to != address(0), "BAD_TRANSFER");
+        (bool ok, bytes memory ret) = token.call(
+            abi.encodeWithSelector(IERC20.transfer.selector, to, value)
+        );
+        require(ok && (ret.length == 0 || (ret.length == 32 && abi.decode(ret, (bool)))), "TRANSFER_FAILED");
     }
 
     function _safeApprove(address token, address spender, uint256 value) internal {
