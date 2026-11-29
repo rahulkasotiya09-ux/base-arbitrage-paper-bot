@@ -425,7 +425,7 @@ function cachedQuote(venue, tokenIn, tokenOut, amountIn, fee, blockTag) {
 }
 // Keep RPC pressure below common public Base endpoint limits. Override only
 // with a provider whose documented request capacity supports higher concurrency.
-const configuredConcurrency = Number(process.env.SCAN_CONCURRENCY ?? 4);
+const configuredConcurrency = Number(process.env.SCAN_CONCURRENCY ?? 6);
 const SCAN_CONCURRENCY = Number.isInteger(configuredConcurrency)
   ? Math.max(1, Math.min(8, configuredConcurrency)) : 4;
 async function runBounded(items, concurrency, worker) {
@@ -922,7 +922,7 @@ async function main() {
   const reserveBalanceForDiscovery = await new ethers.Contract(
     cfg.tokens.WETH.address, AAVE_RESERVE_ABI, provider
   ).balanceOf(wethAToken, { blockTag: block });
-  await runBounded(triangleTasks, Math.min(2, SCAN_CONCURRENCY), async task => {
+  await runBounded(triangleTasks, Math.min(3, SCAN_CONCURRENCY), async task => {
     threeHopStats.routesTested++;
     if (task.amountIn > reserveBalanceForDiscovery) return;
     const feeA = feeOptions(task.venueA)[0];
