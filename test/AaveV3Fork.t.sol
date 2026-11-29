@@ -83,11 +83,16 @@ contract AaveV3ForkTest is Test {
             deadline: block.timestamp + 60
         });
 
+        // A pre-existing executor balance must remain untouched.
+        deal(WETH, address(receiver), 0.25 ether);
         uint256 balanceBefore = IERC20(WETH).balanceOf(address(receiver));
+        uint256 ownerBefore = IERC20(WETH).balanceOf(address(this));
         receiver.start(WETH, loanAmount, route);
         uint256 balanceAfter = IERC20(WETH).balanceOf(address(receiver));
+        uint256 ownerAfter = IERC20(WETH).balanceOf(address(this));
 
-        assertGe(balanceAfter, balanceBefore + route.gasReserveInAsset + route.minProfit, "gas reserve plus minimum net profit not retained");
+        assertEq(balanceAfter, balanceBefore, "pre-existing executor balance was changed");
+        assertGe(ownerAfter - ownerBefore, route.gasReserveInAsset + route.minProfit, "earned surplus was not transferred to owner");
         assertEq(IERC20(WETH).allowance(address(receiver), address(receiver.pool())), 0, "unexpected leftover pool allowance");
     }
 
