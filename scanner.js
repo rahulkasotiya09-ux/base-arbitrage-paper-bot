@@ -32,7 +32,7 @@ const scannerExecutor = process.env.EXECUTOR_ADDRESS && scannerWallet ? new ethe
 // be supplied through RPC_FALLBACK_URLS (comma-separated); public Base endpoints are
 // defaults so the scanner improves immediately without requiring another secret.
 const fallbackRpcUrls = (process.env.RPC_FALLBACK_URLS ??
-  "https://base-rpc.publicnode.com,https://mainnet.base.org")
+  "https://base-rpc.publicnode.com")
   .split(",").map(url => url.trim()).filter(Boolean);
 const quoteRpcUrls = [...new Set([rpc, ...fallbackRpcUrls, configuredRpc])];
 const quoteProviders = quoteRpcUrls.map(url => new ethers.JsonRpcProvider(url, cfg.chainId, { staticNetwork: true }));
