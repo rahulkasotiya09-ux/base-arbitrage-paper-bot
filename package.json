@@ -5,10 +5,11 @@
   "type": "module",
   "scripts": {
     "start": "node bot.js",
-    "check": "node --check token-security.js && node --check new-token-discovery.js && node --check scanner.js && node --check executor.js && node --check bot.js && node --check paper-pool-discovery.js && node --check paper-route-analysis.js && node --check paper-multi-dex-quotes.js",
+    "check": "node --check token-security.js && node --check new-token-discovery.js && node --check scanner.js && node --check executor.js && node --check bot.js && node --check paper-pool-discovery.js && node --check paper-route-analysis.js && node --check paper-multi-dex-quotes.js && npm run test:paper",
     "paper:discover": "node paper-pool-discovery.js",
     "paper:analyze": "node paper-route-analysis.js",
-    "paper:quote": "node paper-multi-dex-quotes.js"
+    "paper:quote": "node paper-multi-dex-quotes.js",
+    "test:paper": "node --test test/paper-pipeline.test.js"
   },
   "dependencies": {
     "dotenv": "^16.4.7",
