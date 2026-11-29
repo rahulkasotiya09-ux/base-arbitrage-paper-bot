@@ -249,10 +249,15 @@ async function quote(venue, tokenIn, tokenOut, amountIn, fee, blockTag) {
   const firstProvider = quoteProviderCursor++ % quoteProviders.length;
   let lastError;
   const now = Date.now();
-  const eligible = Array.from({ length: quoteProviders.length }, (_, offset) => (firstProvider + offset) % quoteProviders.length)
-    .filter(index => quoteEndpointCooldownUntil[index] <= now);
-  quoteRetryStats.skippedCoolingEndpoints += quoteProviders.length - eligible.length;
-  const providerOrder = eligible.length ? eligible : [firstProvider];
+  const endpointOrder = Array.from({ length: quoteProviders.length }, (_, offset) => (firstProvider + offset) % quoteProviders.length);
+  const eligible = endpointOrder.filter(index => quoteEndpointCooldownUntil[index] <= now);
+  const cooling = endpointOrder.filter(index => quoteEndpointCooldownUntil[index] > now)
+    .sort((a, b) => quoteEndpointCooldownUntil[a] - quoteEndpointCooldownUntil[b]);
+  quoteRetryStats.skippedCoolingEndpoints += cooling.length;
+  // Always fail over across every configured endpoint. If all endpoints are
+  // cooling, try the one whose cooldown expires first instead of repeatedly
+  // pinning the request to a single unhealthy RPC.
+  const providerOrder = [...eligible, ...cooling];
   for (let attempt = 0; attempt < providerOrder.length; attempt++) {
     const providerIndex = providerOrder[attempt];
     const endpointStats = quoteEndpointStats[providerIndex];
@@ -338,7 +343,7 @@ async function quote(venue, tokenIn, tokenOut, amountIn, fee, blockTag) {
       lastError = error;
       const kind = classifyQuoteError(error);
       endpointStats.failureKinds[kind] = (endpointStats.failureKinds[kind] ?? 0) + 1;
-      if (venue.type === "v4" && quoteFailureSamples.length < 16) {
+      if (["v4", "slipstream"].includes(venue.type) && quoteFailureSamples.length < 32) {
         const rawData = error?.data ?? error?.info?.error?.data ?? error?.error?.data ?? null;
         quoteFailureSamples.push({
           venue: venue.name, tokenIn: tokenIn.symbol ?? tokenIn.address,
@@ -361,7 +366,8 @@ async function quote(venue, tokenIn, tokenOut, amountIn, fee, blockTag) {
       if (kind === "no_pool_or_liquidity") break;
       if (attempt + 1 < quoteProviders.length) {
         quoteRetryStats.retries++;
-        await wait((kind === "rpc_rate_limited" ? 350 : 150) * (attempt + 1));
+        const baseDelay = kind === "rpc_rate_limited" ? 500 : kind === "rpc_transient" ? 300 : 150;
+        await wait(Math.min(baseDelay * (attempt + 1) * (venue.type === "slipstream" ? 2 : 1), 1800));
       }
     }
   }
@@ -862,7 +868,9 @@ async function main() {
   const triangleTokens = ["USDC", "USDbC", "cbETH", "AERO"]
     .filter(name => allTokens[name] && name !== "WETH")
     .map(name => [name, allTokens[name]]);
-  const triangleVenues = scanVenues.filter(v => ["v2", "v3", "aerodrome"].includes(v.type));
+  // Include Slipstream in the report-only triangle pass. It remains
+  // discovery-only here: the executor still accepts only its audited two-swap path.
+  const triangleVenues = scanVenues.filter(v => ["v2", "v3", "aerodrome", "slipstream"].includes(v.type));
   const triangleAmounts = ["0.001", "0.01", "0.1"]
     .filter(x => x === "0.001" || x === "0.01" || x === "0.1");
   const triangleTasks = [];
