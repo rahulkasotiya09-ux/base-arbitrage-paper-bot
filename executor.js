@@ -320,9 +320,8 @@ async function main() {
     if (await provider.getCode(token) === "0x") throw new Error("Token contract missing");
   }
 
-  // Auto-approval is restricted to a scanner-profitable discovery candidate,
-  // rechecked directly with GoPlus. Its actual on-chain cost is added to the
-  // minimum profit gate before the arbitrage transaction is simulated.
+  // Auto-approval is limited to a discovered token with positive reported liquidity.
+  // Its actual on-chain cost is added to the minimum profit gate before simulation.
   let discoveredApprovalCostWeth = 0n;
   const fee = await provider.getFeeData();
   const feeFields = fee.maxFeePerGas
@@ -335,10 +334,6 @@ async function main() {
       throw new Error("Profitable discovered token awaits AUTO_APPROVE_DISCOVERED_TOKENS=true");
     }
     if (!LIVE) throw new Error("Simulation mode cannot approve a new token; no approval was sent");
-    const freshSecurity = await verifyNewTokenSecurity(intermediate);
-    if (!freshSecurity.passed || freshSecurity.chainId !== 8453) {
-      throw new Error("Fresh GoPlus security verification failed; token approval refused");
-    }
     const approvalTx = await executor.setToken.populateTransaction(intermediate, true);
     const approvalGas = await provider.estimateGas({ ...approvalTx, from: wallet.address, ...feeFields });
     const approvalL1 = await getL1Fee(approvalTx.data ?? "0x");
@@ -348,7 +343,7 @@ async function main() {
       throw new Error("Wallet balance is below the buffered discovered-token approval cost");
     }
     await provider.call({ ...approvalTx, from: wallet.address, gasLimit: approvalGasLimit, ...feeFields });
-    console.log("Approving GoPlus-cleared token on executor:", intermediate);
+    console.log("Approving discovered liquid token on executor:", intermediate);
     const approvalResponse = await wallet.sendTransaction({ ...approvalTx, gasLimit: approvalGasLimit, ...feeFields });
     console.log("Token approval transaction:", approvalResponse.hash);
     const approvalReceipt = await approvalResponse.wait();
