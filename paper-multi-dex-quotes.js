@@ -9,7 +9,7 @@ const CHAIN_ID = 8453;
 const WETH = cfg.tokens.WETH;
 const AMOUNTS = (process.env.PAPER_QUOTE_WETH_AMOUNTS ?? "0.001,0.01,0.1").split(",")
   .map(x => x.trim()).filter(x => Number(x) > 0).slice(0, 8);
-const MAX_PATHS = Math.max(1, Math.min(5000, Number(process.env.PAPER_MAX_PATHS ?? 1000)));
+const MAX_PATHS = Math.max(1, Math.min(5000, Number(process.env.PAPER_MAX_PATHS ?? 100)));
 const MAX_RESULTS = Math.max(1, Math.min(500, Number(process.env.PAPER_MAX_RESULTS ?? 100)));
 const MIN_PROFIT_USD = 0.010001;
 const RPCS = [...new Set([process.env.RPC_URL, ...(process.env.RPC_FALLBACK_URLS ?? "").split(","),
