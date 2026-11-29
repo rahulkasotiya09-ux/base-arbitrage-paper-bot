@@ -81,7 +81,7 @@ jobs:
     if: always() && (github.event_name == 'schedule' || needs.validate.result == 'success')
     needs: [validate]
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 20
     steps:
       - name: Checkout bot source
         uses: actions/checkout@v4
