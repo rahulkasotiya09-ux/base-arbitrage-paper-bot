@@ -1,0 +1,48 @@
+name: Deploy Base Arbitrage Executor
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: base-executor-deployment
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@v1
+      - name: Install forge-std
+        run: forge install foundry-rs/forge-std --no-git
+      - name: Deploy and register Base venues
+        env:
+          BASE_RPC_URL: ${{ secrets.BASE_RPC_URL || 'https://mainnet.base.org' }}
+          WALLET_PRIVATE_KEY: ${{ secrets.WALLET_PRIVATE_KEY }}
+        run: |
+          test -n "$WALLET_PRIVATE_KEY"
+          forge script script/DeployBase.s.sol:DeployBase --rpc-url "$BASE_RPC_URL" --broadcast --private-key "$WALLET_PRIVATE_KEY" -vvvv
+          ADDRESS="$(jq -r '.transactions[] | select(.contractName == "AaveV3FlashArbV4" and .transactionType == "CREATE") | .contractAddress' broadcast/DeployBase.s.sol/8453/run-latest.json | tail -n 1)"
+          test -n "$ADDRESS" && test "$ADDRESS" != "null"
+          CODE="$(cast code "$ADDRESS" --rpc-url "$BASE_RPC_URL")"
+          test "$CODE" != "0x"
+          HASH="$(cast keccak "$CODE")"
+          echo "EXECUTOR_ADDRESS=$ADDRESS" >> "$GITHUB_ENV"
+          echo "EXECUTOR_CODE_HASH=$HASH" >> "$GITHUB_ENV"
+          echo "Deployed executor: $ADDRESS"
+          echo "Runtime code hash: $HASH"
+      - name: Point scanner at the new verified executor
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXECUTOR_ADDRESS: ${{ env.EXECUTOR_ADDRESS }}
+          EXECUTOR_CODE_HASH: ${{ env.EXECUTOR_CODE_HASH }}
+        run: |
+          gh variable set EXECUTOR_ADDRESS --body "$EXECUTOR_ADDRESS" --repo "$GITHUB_REPOSITORY"
+          gh variable set EXECUTOR_CODE_HASH --body "$EXECUTOR_CODE_HASH" --repo "$GITHUB_REPOSITORY"
