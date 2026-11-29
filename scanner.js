@@ -438,8 +438,11 @@ async function main() {
   // This is diagnostic only: it never changes an allowlist or relaxes a guard.
   if (scannerExecutor) {
     for (const venue of scanVenues) {
-      if (!["v2", "v3", "v4", "aerodrome", "slipstream"].includes(venue.type)) {
-        executionVenueStatus.set(venue.name, ["venue_type_not_supported_by_executor"]);
+      // The deployed Solidity executor currently implements only router types
+      // 1 (V2) and 2 (Uniswap V3). Scanner quote support for Aerodrome,
+      // Slipstream and V4 does not imply the deployed contract can execute them.
+      if (!["v2", "v3"].includes(venue.type)) {
+        executionVenueStatus.set(venue.name, ["venue_type_not_supported_by_deployed_executor"]);
         continue;
       }
       const reasons = [];
