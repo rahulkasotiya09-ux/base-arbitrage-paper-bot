@@ -20,6 +20,20 @@ on:
       - 'package.json'
       - 'foundry.toml'
       - '.github/workflows/base-market-scan-5min.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'scanner.js'
+      - 'executor.js'
+      - 'bot.js'
+      - 'token-security.js'
+      - 'new-token-discovery.js'
+      - 'config.json'
+      - 'src/**'
+      - 'script/**'
+      - 'test/**'
+      - 'package.json'
+      - 'foundry.toml'
 
 permissions:
   contents: read
@@ -29,56 +43,63 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  scan-and-execute:
+  validate:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 20
     steps:
       - name: Checkout main source
         uses: actions/checkout@v4
         with:
-          ref: main
-
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 20
-
       - name: Install bot dependencies
         run: npm install --omit=dev --no-audit --no-fund
-
       - name: Validate JavaScript
         run: npm run check
-
       - name: Set up Foundry
-        if: github.event_name != 'schedule'
         uses: foundry-rs/foundry-toolchain@v1
-
       - name: Install forge-std
-        if: github.event_name != 'schedule'
         run: forge install foundry-rs/forge-std --no-git
-
       - name: Compile contracts
-        if: github.event_name != 'schedule'
         run: forge build --sizes
-
       - name: Run Base fork security tests
-        if: github.event_name != 'schedule'
         env:
           BASE_RPC_URL: ${{ secrets.BASE_RPC_URL || 'https://base-rpc.publicnode.com' }}
         run: forge test --fork-url "$BASE_RPC_URL" -vvv
 
+  scan-and-execute:
+    if: always() && (github.event_name == 'schedule' || needs.validate.result == 'success')
+    needs: [validate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Checkout bot source
+        uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Install dependencies
+        run: npm install --omit=dev --no-audit --no-fund
+      - name: Check JavaScript syntax
+        run: npm run check
       - name: Diagnose deployed executor with raw RPC calls
         env:
           RPC_URL: ${{ secrets.BASE_RPC_URL || 'https://base-rpc.publicnode.com' }}
-          EXECUTOR_ADDRESS: 0x0918B32Cb90974E2fB52498b94d7Ce8bEB9C5215
-          EXECUTOR_CODE_HASH: 0xec504e17932a7c3f149fc1abf80ccfc94e2aa89dbc7ea6bb4a68185231d9bc9b
+          EXECUTOR_ADDRESS: ${{ vars.EXECUTOR_ADDRESS || '0x0918B32Cb90974E2fB52498b94d7Ce8bEB9C5215' }}
+          EXECUTOR_CODE_HASH: ${{ vars.EXECUTOR_CODE_HASH || '0xec504e17932a7c3f149fc1abf80ccfc94e2aa89dbc7ea6bb4a68185231d9bc9b' }}
         run: node diagnose-executor.js
-
       - name: Scan and guarded execution
         env:
           RPC_URL: ${{ secrets.BASE_RPC_URL || 'https://base-rpc.publicnode.com' }}
-          EXECUTOR_ADDRESS: 0x0918B32Cb90974E2fB52498b94d7Ce8bEB9C5215
-          EXECUTOR_CODE_HASH: 0xec504e17932a7c3f149fc1abf80ccfc94e2aa89dbc7ea6bb4a68185231d9bc9b
+          EXECUTOR_ADDRESS: ${{ vars.EXECUTOR_ADDRESS || '0x0918B32Cb90974E2fB52498b94d7Ce8bEB9C5215' }}
+          EXECUTOR_CODE_HASH: ${{ vars.EXECUTOR_CODE_HASH || '0xec504e17932a7c3f149fc1abf80ccfc94e2aa89dbc7ea6bb4a68185231d9bc9b' }}
           WALLET_PRIVATE_KEY: ${{ secrets.WALLET_PRIVATE_KEY }}
           EXECUTOR_V4_ENABLED: "true"
           LIVE_TRADING: "false"
@@ -89,7 +110,6 @@ jobs:
           SLIPPAGE_BPS: "30"
           GAS_BUFFER_BPS: "20000"
         run: npm start
-
       - name: Upload scan results
         if: always() && hashFiles('opportunities.json') != ''
         uses: actions/upload-artifact@v4
