@@ -76,7 +76,18 @@ export async function verifyNewTokenSecurity(address) {
     }
   };
   requireFlag("is_open_source", "1");
-  requireFlag("is_in_dex", "1");
+
+  // GoPlus sometimes omits is_in_dex for Base tokens. Allow only an absent
+  // value; an explicit value other than "1" remains a hard security rejection.
+  // This is a deliberate fail-open exception for this single metadata field.
+  const rawIsInDex = data.is_in_dex;
+  const isInDexMissing = rawIsInDex === undefined ||
+    rawIsInDex === null ||
+    String(rawIsInDex).trim() === "";
+  if (!isInDexMissing && String(rawIsInDex) !== "1") {
+    throw new Error(`GoPlus is_in_dex is unsafe (${String(rawIsInDex)}); refusing new-token execution`);
+  }
+
   for (const key of REQUIRED_ZERO_FLAGS) requireFlag(key, "0");
 
   // Router quotes do not account for transfer taxes. Require explicit zero
@@ -99,10 +110,14 @@ export async function verifyNewTokenSecurity(address) {
     chainId: 8453,
     tokenAddress: normalized,
     isOpenSource: true,
-    isInDex: true,
+    isInDex: !isInDexMissing,
+    isInDexMissing,
+    securityWarning: isInDexMissing
+      ? "GoPlus omitted is_in_dex; allowed by explicit fail-open exception"
+      : null,
     buyTax: 0,
     sellTax: 0,
     transferTax: 0,
-    checks: [...REQUIRED_ZERO_FLAGS, "is_open_source", "is_in_dex", "buy_tax", "sell_tax", "transfer_tax"]
+    checks: [...REQUIRED_ZERO_FLAGS, "is_open_source", ...(isInDexMissing ? ["is_in_dex_missing_override"] : ["is_in_dex"]), "buy_tax", "sell_tax", "transfer_tax"]
   };
 }
