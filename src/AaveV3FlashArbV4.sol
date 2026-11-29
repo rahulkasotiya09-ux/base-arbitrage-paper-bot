@@ -188,6 +188,7 @@ contract AaveV3FlashArbV4 is IUnlockCallback {
         uint256 premium,
         uint256 grossProfit
     );
+    event ProfitTransferred(address indexed asset, address indexed recipient, uint256 amount);
 
     modifier onlyOwner() {
         require(msg.sender == owner, "NOT_OWNER");
@@ -300,6 +301,7 @@ contract AaveV3FlashArbV4 is IUnlockCallback {
         require(callbackSeen, "NO_CALLBACK");
         require(IERC20(asset).balanceOf(address(this)) >= startingBalance + route.gasReserveInAsset + route.minProfit, "E02");
         require(IERC20(asset).allowance(address(this), address(pool)) == 0, "E03");
+        _transferCycleProfit(asset);
         active = false;
         multiRouteActive = false;
         v4RouteActive = false;
@@ -351,6 +353,7 @@ contract AaveV3FlashArbV4 is IUnlockCallback {
         require(callbackSeen, "NO_CALLBACK");
         require(IERC20(asset).balanceOf(address(this)) >= startingBalance + route.gasReserveInAsset + route.minProfit, "E02");
         require(IERC20(asset).allowance(address(this), address(pool)) == 0, "E03");
+        _transferCycleProfit(asset);
         active = false;
         v4RouteActive = false;
         loanAsset = address(0);
@@ -382,6 +385,7 @@ contract AaveV3FlashArbV4 is IUnlockCallback {
         require(IERC20(asset).balanceOf(address(this)) >= requiredResidual, "E02");
         require(IERC20(asset).allowance(address(this), address(pool)) == 0, "E03");
         require(callbackSeen, "NO_CALLBACK");
+        _transferCycleProfit(asset);
 
         active = false;
         loanAsset = address(0);
@@ -432,6 +436,17 @@ contract AaveV3FlashArbV4 is IUnlockCallback {
             _finalizeFlashLoan(asset, r.intermediateToken, amount, premium, r.gasReserveInAsset, r.minProfit);
         }
         return true;
+    }
+
+    function _transferCycleProfit(address asset) internal {
+        uint256 finalBalance = IERC20(asset).balanceOf(address(this));
+        require(finalBalance >= startingBalance, "BALANCE_BELOW_START");
+        uint256 profit = finalBalance - startingBalance;
+        if (profit > 0) {
+            _safeTransfer(asset, owner, profit);
+            require(IERC20(asset).balanceOf(address(this)) == startingBalance, "PROFIT_TRANSFER_MISMATCH");
+            emit ProfitTransferred(asset, owner, profit);
+        }
     }
 
     function _finalizeFlashLoan(
