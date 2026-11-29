@@ -68,7 +68,13 @@ const AERODROME_ROUTER_ABI = [
 const SLIPSTREAM_QUOTER_ABI = [
   "function quoteExactInputSingle((address tokenIn,address tokenOut,uint256 amountIn,int24 tickSpacing,uint160 sqrtPriceLimitX96) params) returns (uint256 amountOut,uint160 sqrtPriceX96After,uint32 initializedTicksCrossed,uint256 gasEstimate)"
 ];
-const AAVE_PROVIDER_ABI = ["function getPool() view returns (address)"];
+const AAVE_PROVIDER_ABI = [
+  "function getPool() view returns (address)",
+  "function getPoolDataProvider() view returns (address)"
+];
+const AAVE_DATA_PROVIDER_ABI = [
+  "function getReserveTokensAddresses(address asset) view returns (address aTokenAddress,address stableDebtTokenAddress,address variableDebtTokenAddress)"
+];
 const AAVE_POOL_ABI = ["function FLASHLOAN_PREMIUM_TOTAL() view returns (uint128)"];
 const AAVE_RESERVE_ABI = ["function balanceOf(address) view returns (uint256)"];
 const AAVE_PROVIDER = cfg.aaveAddressesProvider;
@@ -474,6 +480,12 @@ async function main() {
   const poolAddress = await poolProvider.getPool({ blockTag: block });
   const pool = new ethers.Contract(poolAddress, AAVE_POOL_ABI, provider);
   const premiumBps = BigInt(await pool.FLASHLOAN_PREMIUM_TOTAL({ blockTag: block }));
+  // Aave V3 keeps the underlying liquidity in the reserve's aToken contract, not
+  // in the Pool contract, so flash-loan capacity is the aToken's WETH balance.
+  const aaveDataProvider = new ethers.Contract(
+    await poolProvider.getPoolDataProvider({ blockTag: block }), AAVE_DATA_PROVIDER_ABI, provider);
+  const [wethAToken] = await aaveDataProvider.getReserveTokensAddresses(cfg.tokens.WETH.address, { blockTag: block });
+  if (!wethAToken || wethAToken === ethers.ZeroAddress) throw new Error("Could not resolve Aave WETH aToken for flash-loan liquidity");
   // Scan the actual configured V2 and V3 venues. V3 candidates carry their fee
   // tiers into opportunities.json; executor.js independently verifies on-chain
   // routerType/factory approvals before simulation or any explicitly enabled broadcast.
@@ -645,7 +657,7 @@ async function main() {
     const baseToken = cfg.tokens[amounts.token];
     if (!baseToken || amounts.token !== "WETH") continue;
     const reserve = new ethers.Contract(baseToken.address, AAVE_RESERVE_ABI, provider);
-    const reserveBalance = await reserve.balanceOf(poolAddress, { blockTag: block });
+    const reserveBalance = await reserve.balanceOf(wethAToken, { blockTag: block });
     const amountSamples = adaptiveAmountSamples(amounts.amounts);
     for (const [midName, midToken] of tokenEntries) {
       if (midName === amounts.token || midToken.address.toLowerCase() === baseToken.address.toLowerCase()) continue;
@@ -869,7 +881,7 @@ async function main() {
   // read-only quote pass and never creates executor candidates.
   const reserveBalanceForDiscovery = await new ethers.Contract(
     cfg.tokens.WETH.address, AAVE_RESERVE_ABI, provider
-  ).balanceOf(poolAddress, { blockTag: block });
+  ).balanceOf(wethAToken, { blockTag: block });
   await runBounded(triangleTasks, Math.min(2, SCAN_CONCURRENCY), async task => {
     threeHopStats.routesTested++;
     if (task.amountIn > reserveBalanceForDiscovery) return;
