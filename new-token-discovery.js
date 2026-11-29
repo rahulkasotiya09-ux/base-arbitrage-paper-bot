@@ -79,7 +79,8 @@ async function main() {
     geckoPoolsPassingMarketFilters: 0,
     geckoTokenCandidates: 0,
     securityChecksPassed: 0,
-    securityChecksRejected: 0
+    securityChecksRejected: 0,
+    securityRejectionReasons: Object.create(null)
   };
 
   // DexScreener profile/boost lists are global promotional feeds, not complete chain-wide token feeds.
@@ -203,7 +204,18 @@ async function main() {
         diagnostics.securityChecksPassed++;
       } catch (error) {
         diagnostics.securityChecksRejected++;
-        console.warn("Security rejected " + address + ": " + error.message);
+        const message = String(error?.message ?? error);
+        const flag = message.match(/^GoPlus ([a-z0-9_]+) is missing, unknown, or unsafe/i);
+        let reason = "other_security_error";
+        if (flag) reason = "flag_" + flag[1];
+        else if (/buy_tax/i.test(message)) reason = "buy_tax";
+        else if (/sell_tax/i.test(message)) reason = "sell_tax";
+        else if (/transfer_tax/i.test(message)) reason = "transfer_tax";
+        else if (/rate.?limit/i.test(message)) reason = "api_rate_limited";
+        else if (/no authoritative result/i.test(message)) reason = "api_no_authoritative_result";
+        else if (/no security record/i.test(message)) reason = "no_security_record";
+        diagnostics.securityRejectionReasons[reason] = (diagnostics.securityRejectionReasons[reason] ?? 0) + 1;
+        console.warn("Security rejected " + address + " [" + reason + "]: " + message);
         return null;
       }
       const pair = eligible[0];
@@ -267,6 +279,11 @@ async function main() {
       "DexScreener token-pairs: retain up to 10 eligible pools per token"
     ],
     tokenEligibility: "Eligible only after Base liquidity/volume/age filters and strict GoPlus security checks; scanner must obtain executable buy/sell quotes and calculate positive net profit after flash premium and estimated fees.",
+    securityDiagnostics: {
+      checksPassed: diagnostics.securityChecksPassed,
+      checksRejected: diagnostics.securityChecksRejected,
+      rejectionReasons: diagnostics.securityRejectionReasons
+    },
     executionEnabled: true,
     tokens
   }, null, 2));
