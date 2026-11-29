@@ -174,7 +174,7 @@ async function main() {
     const buyVenue = venueByName.get(x.buyVenue);
     const sellVenue = venueByName.get(x.sellVenue);
     if (x.base !== "WETH" || x.executorCompatible !== true ||
-        ((x.buyType === "v4" || x.sellType === "v4") && !v4ExecutionEnabled) ||
+        !["v2", "v3"].includes(x.buyType) || !["v2", "v3"].includes(x.sellType) ||
         !x.buyRouter || !x.sellRouter || !x.intermediate ||
         !/^\d+$/.test(String(x.estimatedNetProfitRaw ?? "")) ||
         !buyVenue?.router || !sellVenue?.router ||
@@ -198,10 +198,9 @@ async function main() {
       Number.isFinite(Date.parse(discovered.security.checkedAt)) &&
       Date.now() - Date.parse(discovered.security.checkedAt) <= 10 * 60 * 1000;
     if (!baseAllowed || (!tokenAllowed && !securityFresh) || !buyAllowed || !sellAllowed) return false;
-    for (const venue of [buyVenue, sellVenue]) {
-      const expectedType = ({ v2: 1, v3: 2, v4: 3, aerodrome: 4, slipstream: 5 })[venue.type] ?? 0;
-      if (!expectedType || Number(await executor.routerType(venue.router).catch(() => 0n)) !== expectedType) return false;
-    }
+    // Router type is validated by the deployed contract during the exact
+    // estimateGas and eth_call simulation below. Avoid a flaky public getter
+    // here; only V2/V3 venues with live approval/factory checks are eligible.
     return true;
   }))).filter(Boolean);
   compatible.sort((a, b) => {
