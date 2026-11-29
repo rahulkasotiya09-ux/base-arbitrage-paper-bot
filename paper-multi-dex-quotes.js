@@ -23,7 +23,17 @@ const ABIS = {
 };
 const providers = RPCS.map(url => new ethers.JsonRpcProvider(url, CHAIN_ID, { staticNetwork: true }));
 const providerStats = RPCS.map(url => ({ host: new URL(url).hostname, ok: 0, failed: 0 }));
+const slipstreamDiagnostics = { attempts: 0, successes: 0, failures: 0, samples: [] };
 let cursor = 0;
+
+function describeError(error) {
+  const candidates = [
+    error?.shortMessage, error?.reason, error?.message,
+    error?.data, error?.info?.error?.data, error?.error?.data
+  ].filter(value => value !== undefined && value !== null);
+  return candidates.map(value => typeof value === "string" ? value : JSON.stringify(value))
+    .join(" | ").slice(0, 700) || "unknown RPC/contract error";
+}
 
 async function callWithFailover(fn) {
   let last;
@@ -117,16 +127,25 @@ async function quoteOnVenue(venue, tokenIn, tokenOut, amount, blockTag) {
     if (venue.type === "slipstream") {
       const c = new ethers.Contract(venue.quoter, ABIS.slip, provider);
       let best = null;
+      const attempts = [];
       for (const tickSpacing of venue.fees ?? []) {
+        slipstreamDiagnostics.attempts++;
         try {
           const r = await c.quoteExactInputSingleV3.staticCall({
             tokenIn: tokenIn.address, tokenOut: tokenOut.address, amountIn: amount,
             tickSpacing, sqrtPriceLimitX96: 0
           }, { blockTag });
+          slipstreamDiagnostics.successes++;
           if (!best || r[0] > best.amountOut) best = { amountOut: r[0], gasEstimate: r[3], tickSpacing };
-        } catch {}
+        } catch (error) {
+          slipstreamDiagnostics.failures++;
+          const detail = { tickSpacing, tokenIn: tokenIn.address, tokenOut: tokenOut.address,
+            amountIn: amount.toString(), error: describeError(error) };
+          attempts.push(detail);
+          if (slipstreamDiagnostics.samples.length < 100) slipstreamDiagnostics.samples.push(detail);
+        }
       }
-      if (!best) throw new Error("No Slipstream tick-spacing quote");
+      if (!best) throw new Error("Slipstream quote failed for all configured tick spacings: " + JSON.stringify(attempts));
       return best;
     }
     throw new Error("Venue type not supported by paper quoter: " + venue.type);
@@ -214,7 +233,9 @@ async function main() {
       quoteResults: rows.length, bestGrossSpreadWeth: rows[0]?.grossSpreadWeth ?? null,
       netProfitableRoutesVerified: 0
     },
-    rpcProviderStats: providerStats, quoteFailures: failures,
+    rpcProviderStats: providerStats,
+    slipstreamDiagnostics,
+    quoteFailures: failures,
     bestPaperQuotes: rows.slice(0, MAX_RESULTS),
     exclusions: [
       "Uniswap V4 is excluded: this discovery feed does not provide the complete pool key/hooks needed for a trustworthy V4 quote.",
