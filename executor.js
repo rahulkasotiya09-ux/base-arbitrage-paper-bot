@@ -16,8 +16,10 @@ if (!LIVE && BROADCAST_FLAG) {
   throw new Error("Broadcast flag supplied but LIVE_TRADING is not true; refusing to send.");
 }
 const configuredRpc = process.env.RPC_URL;
-const rpc = configuredRpc.replace(/\/$/, "") === "https://mainnet.base.org"
-  ? "https://base-rpc.publicnode.com" : configuredRpc;
+// Keep the configured Base RPC as the primary executor/preflight provider.
+// Quote traffic has independent fallback providers below; do not route contract
+// state reads through a different endpoint than the configured execution RPC.
+const rpc = configuredRpc;
 const provider = new ethers.JsonRpcProvider(rpc, cfg.chainId, { staticNetwork: true });
 const wallet = new ethers.Wallet(process.env.WALLET_PRIVATE_KEY, provider);
 const executor = new ethers.Contract(ethers.getAddress(process.env.EXECUTOR_ADDRESS), [
