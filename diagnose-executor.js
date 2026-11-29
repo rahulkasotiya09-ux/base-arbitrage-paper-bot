@@ -41,7 +41,7 @@ for (const [name, signature] of Object.entries(signatures).slice(3)) {
     console.log(JSON.stringify({ diagnostic: "executor_getter", name, data, result, decoded: coder.decode([type], result)[0].toString() }));
   } catch (error) {
     console.log(JSON.stringify({ diagnostic: "executor_getter_error", name, error: String(error.shortMessage ?? error.message ?? error) }));
-    throw error;
+    if (name !== "contractVersion") throw error;
   }
 }
 for (const venue of cfg.venues.filter(v => v.router)) {
