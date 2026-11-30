@@ -81,7 +81,9 @@ jobs:
         run: forge test --threads 1 --fork-url "$BASE_RPC_URL" -vvv
 
   scan-and-execute:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    # Run scans for scheduled, manual, and trusted main-branch push events.
+    # Never execute live trading from pull_request events.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
