@@ -4,8 +4,9 @@ import { ethers } from "ethers";
 
 const OUT = new URL("./new-token-watchlist.json", import.meta.url);
 const configuredRpc = process.env.RPC_URL || "https://mainnet.base.org";
-const RPC = configuredRpc.replace(/\/$/, "") === "https://mainnet.base.org"
-  ? "https://base-rpc.publicnode.com" : configuredRpc;
+const fallbackRpcUrls = (process.env.RPC_FALLBACK_URLS ?? "https://base-rpc.publicnode.com")
+  .split(",").map(url => url.trim()).filter(Boolean);
+const rpcUrls = [...new Set([configuredRpc, ...fallbackRpcUrls])];
 const CHAIN_ID = 8453;
 const MAX_CANDIDATES = 200;
 // Serialize metadata RPC calls to avoid bursts against the Base RPC endpoint.
@@ -24,7 +25,14 @@ const known = new Set([
   "0x940181a94a35a4569e4529a3cdfb74e38fd98631",
   "0xcbb7c0000ab88b473b1f5afd9ef808440eed33bf"
 ]);
-const provider = new ethers.JsonRpcProvider(RPC, CHAIN_ID, { staticNetwork: true, batchMaxCount: 1 });
+const providers = rpcUrls.map(url => new ethers.JsonRpcProvider(url, CHAIN_ID, { staticNetwork: true, batchMaxCount: 1 }));
+let providerCursor = 0;
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+function isRetryableRpcError(error) {
+  const message = String(error?.shortMessage ?? error?.reason ?? error?.message ?? error).toLowerCase();
+  return /429|rate.?limit|too many requests|timeout|timed out|econnreset|econnrefused|network error|socket|502|503|504|server error/.test(message);
+}
 
 async function getJson(url, headers = {}) {
   const response = await fetch(url, { headers, signal: AbortSignal.timeout(12000) });
@@ -33,22 +41,29 @@ async function getJson(url, headers = {}) {
 }
 
 async function metadata(address) {
-  if (await provider.getCode(address) === "0x") return { failureReason: "no_contract_code" };
-  const token = new ethers.Contract(address, [
-    "function symbol() view returns (string)",
-    "function decimals() view returns (uint8)"
-  ], provider);
-  try {
-    const [symbol, decimals] = await Promise.all([token.symbol(), token.decimals()]);
-    if (!/^[A-Za-z0-9._-]{1,20}$/.test(symbol)) return { failureReason: "invalid_or_unreadable_symbol" };
-    if (!Number.isInteger(Number(decimals)) || Number(decimals) > 36) return { failureReason: "invalid_decimals" };
-    return { symbol, decimals: Number(decimals) };
-  } catch (error) {
-    const message = String(error?.shortMessage ?? error?.reason ?? error?.message ?? "unknown").toLowerCase();
-    const failureReason = /timeout|timed out|network|socket|429|rate.?limit|502|503|504/.test(message)
-      ? "rpc_or_provider_error" : "metadata_call_reverted_or_malformed";
-    return { failureReason };
+  const first = providerCursor++ % providers.length;
+  const order = Array.from({length: providers.length}, (_, i) => (first + i) % providers.length);
+  let lastError;
+  for (let attempt = 0; attempt < order.length; attempt++) {
+    const activeProvider = providers[order[attempt]];
+    try {
+      if (await activeProvider.getCode(address) === "0x") return { failureReason: "no_contract_code" };
+      const token = new ethers.Contract(address, [
+        "function symbol() view returns (string)",
+        "function decimals() view returns (uint8)"
+      ], activeProvider);
+      const [symbol, decimals] = await Promise.all([token.symbol(), token.decimals()]);
+      if (!/^[A-Za-z0-9._-]{1,20}$/.test(symbol)) return { failureReason: "invalid_or_unreadable_symbol" };
+      if (!Number.isInteger(Number(decimals)) || Number(decimals) > 36) return { failureReason: "invalid_decimals" };
+      return { symbol, decimals: Number(decimals) };
+    } catch (error) {
+      lastError = error;
+      if (!isRetryableRpcError(error) || attempt + 1 >= order.length) break;
+      await sleep(200 * (attempt + 1));
+    }
   }
+  return { failureReason: isRetryableRpcError(lastError)
+    ? "rpc_or_provider_error" : "metadata_call_reverted_or_malformed" };
 }
 
 function addCandidate(map, address, source) {
@@ -61,8 +76,19 @@ function addCandidate(map, address, source) {
 }
 
 async function main() {
-  const network = await provider.getNetwork();
-  if (Number(network.chainId) !== CHAIN_ID) throw new Error("Discovery RPC is not Base Mainnet");
+  let network;
+  let networkError;
+  for (const activeProvider of providers) {
+    try {
+      network = await activeProvider.getNetwork();
+      if (Number(network.chainId) === CHAIN_ID) break;
+      throw new Error("Discovery RPC is not Base Mainnet");
+    } catch (error) { networkError = error; }
+  }
+  if (!network || Number(network.chainId) !== CHAIN_ID) {
+    throw new Error("No configured discovery RPC is healthy on Base Mainnet: " +
+      String(networkError?.shortMessage ?? networkError?.message ?? networkError));
+  }
 
   const candidateMap = new Map();
   const diagnostics = {
