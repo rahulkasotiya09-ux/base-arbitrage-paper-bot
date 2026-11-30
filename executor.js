@@ -19,7 +19,7 @@ const configuredRpc = process.env.RPC_URL;
 // Quote traffic has independent fallback providers below; do not route contract
 // state reads through a different endpoint than the configured execution RPC.
 const rpc = configuredRpc;
-const provider = new ethers.JsonRpcProvider(rpc, cfg.chainId, { staticNetwork: true, batchMaxCount: 3 });
+const provider = new ethers.JsonRpcProvider(rpc, cfg.chainId, { staticNetwork: true, batchMaxCount: 1 });
 const wallet = new ethers.Wallet(process.env.WALLET_PRIVATE_KEY, provider);
 const executor = new ethers.Contract(ethers.getAddress(process.env.EXECUTOR_ADDRESS), [
   "function contractVersion() view returns (uint256)",
