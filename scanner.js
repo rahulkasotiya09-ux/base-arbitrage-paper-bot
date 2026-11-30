@@ -43,7 +43,13 @@ const quoteEndpointStats = quoteRpcUrls.map((url, index) => {
     totalLatencyMs: 0, maxLatencyMs: 0, failureKinds: {} };
 });
 const quoteEndpointCooldownUntil = quoteRpcUrls.map(() => 0);
-const quoteRetryStats = { retries: 0, recovered: 0, exhausted: 0, skippedCoolingEndpoints: 0 };
+const quoteRetryStats = { retries: 0, recovered: 0, exhausted: 0, skippedCoolingEndpoints: 0, skippedVenueCoolingEndpoints: 0 };
+// Isolate venue-specific RPC faults: an endpoint can be healthy for V2 while
+// repeatedly failing V3/Slipstream eth_call requests. Keep one endpoint eligible
+// per venue whenever possible so discovery coverage is never disabled.
+const quoteVenueEndpointTransientFailures = new Map();
+const quoteVenueEndpointCooldownUntil = new Map();
+const venueEndpointKey = (venueName, endpointIndex) => `${venueName}:${endpointIndex}`;
 let quoteProviderCursor = 0;
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const V2_ABI = ["function getAmountsOut(uint amountIn,address[] calldata path) view returns (uint[] memory amounts)"];
@@ -253,13 +259,20 @@ async function quote(venue, tokenIn, tokenOut, amountIn, fee, blockTag) {
   let lastError;
   const now = Date.now();
   const endpointOrder = Array.from({ length: quoteProviders.length }, (_, offset) => (firstProvider + offset) % quoteProviders.length);
-  const eligible = endpointOrder.filter(index => quoteEndpointCooldownUntil[index] <= now);
-  const cooling = endpointOrder.filter(index => quoteEndpointCooldownUntil[index] > now)
-    .sort((a, b) => quoteEndpointCooldownUntil[a] - quoteEndpointCooldownUntil[b]);
-  quoteRetryStats.skippedCoolingEndpoints += cooling.length;
-  // Prefer endpoints that are not in their circuit-breaker cooldown. If every
-  // endpoint is cooling, make at most one probe against the endpoint nearest
-  // recovery; never fan the same quote out to every unhealthy RPC.
+  const venueCooldowns = new Map(endpointOrder.map(index => [
+    index, quoteVenueEndpointCooldownUntil.get(venueEndpointKey(venue.name, index)) ?? 0
+  ]));
+  const eligible = endpointOrder.filter(index =>
+    quoteEndpointCooldownUntil[index] <= now && venueCooldowns.get(index) <= now);
+  const cooling = endpointOrder.filter(index =>
+    quoteEndpointCooldownUntil[index] > now || venueCooldowns.get(index) > now)
+    .sort((a, b) => Math.max(quoteEndpointCooldownUntil[a], venueCooldowns.get(a)) -
+      Math.max(quoteEndpointCooldownUntil[b], venueCooldowns.get(b)));
+  quoteRetryStats.skippedCoolingEndpoints += endpointOrder.filter(index => quoteEndpointCooldownUntil[index] > now).length;
+  quoteRetryStats.skippedVenueCoolingEndpoints += endpointOrder.filter(index => venueCooldowns.get(index) > now).length;
+  // A venue-specific breaker prevents repeated failures on one quoter from
+  // penalizing unrelated venues served by the same RPC. Always retain one
+  // recovery probe when all endpoints are cooling.
   const providerOrder = eligible.length ? eligible : cooling.slice(0, 1);
   for (let attempt = 0; attempt < providerOrder.length; attempt++) {
     const providerIndex = providerOrder[attempt];
@@ -359,6 +372,8 @@ async function quote(venue, tokenIn, tokenOut, amountIn, fee, blockTag) {
       const elapsed = Date.now() - startedAt;
       endpointStats.successes++;
       endpointStats.consecutiveTransientFailures = 0;
+      quoteVenueEndpointTransientFailures.set(venueEndpointKey(venue.name, providerIndex), 0);
+      quoteVenueEndpointCooldownUntil.delete(venueEndpointKey(venue.name, providerIndex));
       endpointStats.totalLatencyMs += elapsed;
       endpointStats.maxLatencyMs = Math.max(endpointStats.maxLatencyMs, elapsed);
       quoteEndpointCooldownUntil[providerIndex] = 0;
@@ -385,10 +400,15 @@ async function quote(venue, tokenIn, tokenOut, amountIn, fee, blockTag) {
       }
       if (kind === "rpc_transient" || kind === "rpc_rate_limited") {
         endpointStats.consecutiveTransientFailures++;
+        const venueKey = venueEndpointKey(venue.name, providerIndex);
+        const venueFailures = (quoteVenueEndpointTransientFailures.get(venueKey) ?? 0) + 1;
+        quoteVenueEndpointTransientFailures.set(venueKey, venueFailures);
+        if (venueFailures >= 3) quoteVenueEndpointCooldownUntil.set(venueKey, Date.now() + 20000);
         if (endpointStats.consecutiveTransientFailures >= 3) {
           quoteEndpointCooldownUntil[providerIndex] = Date.now() + 20000;
         }
       } else {
+        quoteVenueEndpointTransientFailures.set(venueEndpointKey(venue.name, providerIndex), 0);
         endpointStats.consecutiveTransientFailures = 0;
       }
       // Retry transport/rate-limit failures across providers. Also retry a generic
