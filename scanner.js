@@ -257,10 +257,10 @@ async function quote(venue, tokenIn, tokenOut, amountIn, fee, blockTag) {
   const cooling = endpointOrder.filter(index => quoteEndpointCooldownUntil[index] > now)
     .sort((a, b) => quoteEndpointCooldownUntil[a] - quoteEndpointCooldownUntil[b]);
   quoteRetryStats.skippedCoolingEndpoints += cooling.length;
-  // Always fail over across every configured endpoint. If all endpoints are
-  // cooling, try the one whose cooldown expires first instead of repeatedly
-  // pinning the request to a single unhealthy RPC.
-  const providerOrder = [...eligible, ...cooling];
+  // Prefer endpoints that are not in their circuit-breaker cooldown. If every
+  // endpoint is cooling, make at most one probe against the endpoint nearest
+  // recovery; never fan the same quote out to every unhealthy RPC.
+  const providerOrder = eligible.length ? eligible : cooling.slice(0, 1);
   for (let attempt = 0; attempt < providerOrder.length; attempt++) {
     const providerIndex = providerOrder[attempt];
     const endpointStats = quoteEndpointStats[providerIndex];
@@ -642,9 +642,18 @@ async function main() {
       if (routeableVenueKeys.has(key)) { anyExists = true; continue; }
       let exists = false;
       let authoritative = false;
-      // Probe using the same RPC pool as quotes. Fail over on transport errors,
-      // but never treat an RPC outage as proof that a pool exists.
-      for (let endpoint = 0; endpoint < quoteProviders.length; endpoint++) {
+      // Probe every configured venue/pair/fee, but prefer healthy quote RPCs.
+      // If all endpoints are cooling, use only the endpoint nearest recovery.
+      // An inconclusive RPC outage is never treated as proof a pool is absent.
+      const probeNow = Date.now();
+      const healthyProbeEndpoints = quoteProviders.map((_, index) => index)
+        .filter(index => quoteEndpointCooldownUntil[index] <= probeNow);
+      const coolingProbeEndpoints = quoteProviders.map((_, index) => index)
+        .filter(index => quoteEndpointCooldownUntil[index] > probeNow)
+        .sort((a, b) => quoteEndpointCooldownUntil[a] - quoteEndpointCooldownUntil[b]);
+      const probeEndpointOrder = healthyProbeEndpoints.length
+        ? healthyProbeEndpoints : coolingProbeEndpoints.slice(0, 1);
+      for (const endpoint of probeEndpointOrder) {
         try {
           if (venue.type === "v4") {
             const a = BigInt(wethForProbe.address), b = BigInt(token.address);
