@@ -68,6 +68,7 @@ const V4_POOL_ID_ABI = ethers.AbiCoder.defaultAbiCoder();
 const v4PoolStateCache = new Map();
 const v4PreflightStats = { checked: 0, uninitialized: 0, zeroActiveLiquidity: 0, initializedWithLiquidity: 0 };
 const quoteFailureSamples = [];
+const quoteFailureSampleCounts = new Map();
 // Cache Slipstream factory lookups by endpoint, unordered token pair, spacing and block.
 // This avoids asking every amount-size quote to rediscover a pool that does not exist.
 const slipstreamPoolCache = new Map();
@@ -78,6 +79,14 @@ const AERODROME_ROUTER_ABI = [
 const SLIPSTREAM_QUOTER_ABI = [
   "function quoteExactInputSingle((address tokenIn,address tokenOut,uint256 amountIn,int24 tickSpacing,uint160 sqrtPriceLimitX96) params) returns (uint256 amountOut,uint160 sqrtPriceX96After,uint32 initializedTicksCrossed,uint256 gasEstimate)"
 ];
+// Quoter calls must use a valid directional price boundary. Passing zero can
+// reach the pool swap with an invalid limit and revert with the V3 "SPL" error.
+const MIN_SQRT_RATIO_PLUS_ONE = 4295128740n;
+const MAX_SQRT_RATIO_MINUS_ONE = 1461446703485210103287273052203988822378723970341n;
+function quoteSqrtPriceLimit(tokenIn, tokenOut) {
+  return BigInt(tokenIn.address) < BigInt(tokenOut.address)
+    ? MIN_SQRT_RATIO_PLUS_ONE : MAX_SQRT_RATIO_MINUS_ONE;
+}
 const SLIPSTREAM_FACTORY_ABI = [
   "function getPool(address tokenA,address tokenB,int24 tickSpacing) view returns (address)"
 ];
@@ -359,13 +368,13 @@ async function quote(venue, tokenIn, tokenOut, amountIn, fee, blockTag) {
         slipstreamPoolPreflightStats.found++;
         const q = await contract.quoteExactInputSingle.staticCall({
           tokenIn: tokenIn.address, tokenOut: tokenOut.address, amountIn,
-          tickSpacing, sqrtPriceLimitX96: 0
+          tickSpacing, sqrtPriceLimitX96: quoteSqrtPriceLimit(tokenIn, tokenOut)
         }, { blockTag });
         result = q.amountOut ?? q[0];
       } else {
         const q = await contract.quoteExactInputSingle.staticCall({
           tokenIn: tokenIn.address, tokenOut: tokenOut.address,
-          amountIn, fee, sqrtPriceLimitX96: 0
+          amountIn, fee, sqrtPriceLimitX96: quoteSqrtPriceLimit(tokenIn, tokenOut)
         }, { blockTag });
         result = q.amountOut ?? q[0];
       }
@@ -388,12 +397,15 @@ async function quote(venue, tokenIn, tokenOut, amountIn, fee, blockTag) {
       lastError = error;
       const kind = classifyQuoteError(error);
       endpointStats.failureKinds[kind] = (endpointStats.failureKinds[kind] ?? 0) + 1;
-      if (["v3", "v4", "slipstream"].includes(venue.type) && quoteFailureSamples.length < 48) {
+      const sampleCount = quoteFailureSampleCounts.get(venue.name) ?? 0;
+      if (["v3", "v4", "slipstream"].includes(venue.type) && sampleCount < 16) {
+        quoteFailureSampleCounts.set(venue.name, sampleCount + 1);
         const rawData = error?.data ?? error?.info?.error?.data ?? error?.error?.data ?? null;
         quoteFailureSamples.push({
           venue: venue.name, tokenIn: tokenIn.symbol ?? tokenIn.address,
           tokenOut: tokenOut.symbol ?? tokenOut.address, fee: fee?.fee ?? fee,
-          tickSpacing: venue.type === "slipstream" ? Number(fee) : (fee?.tickSpacing ?? null), provider: endpointStats.endpoint,
+          tickSpacing: venue.type === "slipstream" ? Number(fee) : (fee?.tickSpacing ?? null),
+          amountIn: amountIn.toString(), blockTag, provider: endpointStats.endpoint,
           kind, message: String(error?.shortMessage ?? error?.reason ?? error?.message ?? error).slice(0, 240),
           revertData: typeof rawData === "string" ? rawData.slice(0, 138) : null
         });
