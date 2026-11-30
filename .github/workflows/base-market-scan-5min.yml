@@ -124,8 +124,9 @@ jobs:
           RUN_ONCE: "true"
           SLIPPAGE_BPS: "30"
           GAS_BUFFER_BPS: "20000"
-          SCAN_CONCURRENCY: "6"
-          DISCOVERY_CONCURRENCY: "6"
+          SCAN_CONCURRENCY: "3"
+          DISCOVERY_CONCURRENCY: "3"
+          DISCOVERED_TOKEN_BATCHES: "1"
         run: npm start
 
       - name: Upload scan results
