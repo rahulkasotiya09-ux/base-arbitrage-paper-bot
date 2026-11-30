@@ -13,7 +13,7 @@ if (!configuredRpc) throw new Error("Set RPC_URL in .env (use a trusted Ethereum
 // Quote traffic has independent fallback providers below; do not route contract
 // state reads through a different endpoint than the configured execution RPC.
 const rpc = configuredRpc;
-const provider = new ethers.JsonRpcProvider(rpc, cfg.chainId, { staticNetwork: true });
+const provider = new ethers.JsonRpcProvider(rpc, cfg.chainId, { staticNetwork: true, batchMaxCount: 3 });
 const scannerWallet = process.env.WALLET_PRIVATE_KEY ? new ethers.Wallet(process.env.WALLET_PRIVATE_KEY, provider) : null;
 const scannerExecutor = process.env.EXECUTOR_ADDRESS && scannerWallet ? new ethers.Contract(
   ethers.getAddress(process.env.EXECUTOR_ADDRESS), [
@@ -35,7 +35,7 @@ const fallbackRpcUrls = (process.env.RPC_FALLBACK_URLS ??
   "https://base-rpc.publicnode.com")
   .split(",").map(url => url.trim()).filter(Boolean);
 const quoteRpcUrls = [...new Set([rpc, ...fallbackRpcUrls, configuredRpc])];
-const quoteProviders = quoteRpcUrls.map(url => new ethers.JsonRpcProvider(url, cfg.chainId, { staticNetwork: true }));
+const quoteProviders = quoteRpcUrls.map(url => new ethers.JsonRpcProvider(url, cfg.chainId, { staticNetwork: true, batchMaxCount: 3 }));
 const quoteEndpointStats = quoteRpcUrls.map((url, index) => {
   let host = `custom-rpc-${index + 1}`;
   try { host = new URL(url).hostname; } catch {}
