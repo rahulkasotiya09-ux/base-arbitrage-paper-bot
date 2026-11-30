@@ -13,7 +13,7 @@ if (!configuredRpc) throw new Error("Set RPC_URL in .env (use a trusted Ethereum
 // Quote traffic has independent fallback providers below; do not route contract
 // state reads through a different endpoint than the configured execution RPC.
 const rpc = configuredRpc;
-const provider = new ethers.JsonRpcProvider(rpc, cfg.chainId, { staticNetwork: true, batchMaxCount: 3 });
+const provider = new ethers.JsonRpcProvider(rpc, cfg.chainId, { staticNetwork: true, batchMaxCount: 1 });
 const scannerWallet = process.env.WALLET_PRIVATE_KEY ? new ethers.Wallet(process.env.WALLET_PRIVATE_KEY, provider) : null;
 const scannerExecutor = process.env.EXECUTOR_ADDRESS && scannerWallet ? new ethers.Contract(
   ethers.getAddress(process.env.EXECUTOR_ADDRESS), [
@@ -35,7 +35,7 @@ const fallbackRpcUrls = (process.env.RPC_FALLBACK_URLS ??
   "https://base-rpc.publicnode.com")
   .split(",").map(url => url.trim()).filter(Boolean);
 const quoteRpcUrls = [...new Set([rpc, ...fallbackRpcUrls, configuredRpc])];
-const quoteProviders = quoteRpcUrls.map(url => new ethers.JsonRpcProvider(url, cfg.chainId, { staticNetwork: true, batchMaxCount: 3 }));
+const quoteProviders = quoteRpcUrls.map(url => new ethers.JsonRpcProvider(url, cfg.chainId, { staticNetwork: true, batchMaxCount: 1 }));
 const quoteEndpointStats = quoteRpcUrls.map((url, index) => {
   let host = `custom-rpc-${index + 1}`;
   try { host = new URL(url).hostname; } catch {}
@@ -511,7 +511,7 @@ function classifyQuoteError(error) {
     if (/poolnotinitialized|pool not initialized|pool does not exist|pool not found|insufficient liquidity|insufficient_output|no liquidity|zero_active_liquidity/.test(message)) return "no_pool_or_liquidity";
     return "contract_revert";
   }
-  if (/429|rate.?limit|too many requests|25\/second|request limit/.test(message)) return "rpc_rate_limited";
+  if (/429|rate.?limit|too many requests|25\/second|request limit|batch of more than 3 requests|code.?31/.test(message)) return "rpc_rate_limited";
   if (/timeout|timed out|etimedout|econnreset|econnrefused|eai_again|socket hang up|failed to fetch|network_error|server_error|502|503|504|520|522|524/.test(message)) return "rpc_transient";
   if (/slipstream_pool_not_found|slipstream_invalid_tick_spacing|v4_pool_not_initialized|poolnotinitialized|pool not initialized|pool does not exist|pool not found|insufficient liquidity|insufficient_output|no liquidity|zero_active_liquidity/.test(message)) return "no_pool_or_liquidity";
   return "other_quote_error";
@@ -524,8 +524,9 @@ function cachedQuote(venue, tokenIn, tokenOut, amountIn, fee, blockTag) {
   if (!quoteCache.has(key)) quoteCache.set(key, quote(venue, tokenIn, tokenOut, amountIn, fee, blockTag));
   return quoteCache.get(key);
 }
-// Keep RPC concurrency bounded for the dRPC free tier while avoiding
-// unnecessarily serial scans. Batch size remains capped separately at 3.
+// dRPC free tier rejects JSON-RPC batches above three requests. Disable
+// batching entirely: ethers may coalesce concurrent calls into larger batches.
+// Keep quote workers bounded to avoid exceeding the endpoint's request-rate limit.
 const configuredConcurrency = Number(process.env.SCAN_CONCURRENCY ?? 3);
 const SCAN_CONCURRENCY = Number.isInteger(configuredConcurrency)
   ? Math.max(1, Math.min(3, configuredConcurrency)) : 3;
