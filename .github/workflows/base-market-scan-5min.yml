@@ -116,6 +116,7 @@ jobs:
           EXECUTOR_CODE_HASH: ${{ vars.EXECUTOR_CODE_HASH || '0xec504e17932a7c3f149fc1abf80ccfc94e2aa89dbc7ea6bb4a68185231d9bc9b' }}
           WALLET_PRIVATE_KEY: ${{ secrets.WALLET_PRIVATE_KEY }}
           EXECUTOR_V4_ENABLED: "true"
+          CONFIRM_LIVE_TRADING: "I_ACCEPT_TRANSACTION_RISK"
           LIVE_TRADING: "true"
           AUTO_APPROVE_DISCOVERED_TOKENS: "true"
           SCAN_INTERVAL_MS: "600000"
