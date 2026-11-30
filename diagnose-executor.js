@@ -7,7 +7,7 @@ const address = ethers.getAddress(process.env.EXECUTOR_ADDRESS);
 const expectedHash = String(process.env.EXECUTOR_CODE_HASH ?? "").toLowerCase();
 const rpc = process.env.RPC_URL;
 if (!rpc) throw new Error("RPC_URL missing");
-const provider = new ethers.JsonRpcProvider(rpc, cfg.chainId, { staticNetwork: true });
+const provider = new ethers.JsonRpcProvider(rpc, cfg.chainId, { staticNetwork: true, batchMaxCount: 1 });
 
 const chainHex = await provider.send("eth_chainId", []);
 const chainId = Number(BigInt(chainHex));
