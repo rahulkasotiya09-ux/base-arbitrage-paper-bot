@@ -524,11 +524,11 @@ function cachedQuote(venue, tokenIn, tokenOut, amountIn, fee, blockTag) {
   if (!quoteCache.has(key)) quoteCache.set(key, quote(venue, tokenIn, tokenOut, amountIn, fee, blockTag));
   return quoteCache.get(key);
 }
-// Reduce RPC bursts for rate-limited Base providers while preserving the
-// complete route/pool task list. Keep scan workers at 1-2; do not drop discovery tasks.
-const configuredConcurrency = Number(process.env.SCAN_CONCURRENCY ?? 2);
+// Keep RPC concurrency bounded for the dRPC free tier while avoiding
+// unnecessarily serial scans. Batch size remains capped separately at 3.
+const configuredConcurrency = Number(process.env.SCAN_CONCURRENCY ?? 3);
 const SCAN_CONCURRENCY = Number.isInteger(configuredConcurrency)
-  ? Math.max(1, Math.min(2, configuredConcurrency)) : 2;
+  ? Math.max(1, Math.min(3, configuredConcurrency)) : 3;
 async function runBounded(items, concurrency, worker) {
   let next = 0;
   await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, async () => {
