@@ -9,7 +9,9 @@ const RPC = configuredRpc.replace(/\/$/, "") === "https://mainnet.base.org"
 const CHAIN_ID = 8453;
 const MAX_CANDIDATES = 200;
 // Serialize metadata RPC calls to avoid bursts against the Base RPC endpoint.
-const DISCOVERY_CONCURRENCY = 3;
+const configuredDiscoveryConcurrency = Number(process.env.DISCOVERY_CONCURRENCY ?? 6);
+const DISCOVERY_CONCURRENCY = Number.isInteger(configuredDiscoveryConcurrency)
+  ? Math.max(1, Math.min(6, configuredDiscoveryConcurrency)) : 6;
 const GECKO_NEW_POOL_PAGES = 5;
 const known = new Set([
   "0x4200000000000000000000000000000000000006",
