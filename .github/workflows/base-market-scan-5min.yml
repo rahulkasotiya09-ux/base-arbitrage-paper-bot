@@ -38,7 +38,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: base-arbitrage-all-in-one
+  group: base-arbitrage-${{ (github.event_name == 'push' || github.event_name == 'pull_request') && 'validation' || 'scan' }}
   cancel-in-progress: false
 
 jobs:
@@ -81,8 +81,7 @@ jobs:
         run: forge test --threads 1 --fork-url "$BASE_RPC_URL" -vvv
 
   scan-and-execute:
-    if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.validate.result == 'success')
-    needs: [validate]
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
