@@ -74,7 +74,10 @@ jobs:
 
       - name: Run Base fork security tests
         env:
-          BASE_RPC_URL: ${{ secrets.BASE_RPC_URL || 'https://base-rpc.publicnode.com' }}
+          # Keep fork-test traffic separate from the scanner's dRPC endpoint.
+          # Set BASE_FORK_RPC_URL to a dedicated Base RPC if desired; the public
+          # Base endpoint is the no-card fallback. Tests remain fully enabled.
+          BASE_RPC_URL: ${{ secrets.BASE_FORK_RPC_URL || 'https://base-rpc.publicnode.com' }}
         run: forge test --threads 1 --fork-url "$BASE_RPC_URL" -vvv
 
   scan-and-execute:
