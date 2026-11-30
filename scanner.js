@@ -527,9 +527,9 @@ function cachedQuote(venue, tokenIn, tokenOut, amountIn, fee, blockTag) {
 // dRPC free tier rejects JSON-RPC batches above three requests. Disable
 // batching entirely: ethers may coalesce concurrent calls into larger batches.
 // Keep quote workers bounded to avoid exceeding the endpoint's request-rate limit.
-const configuredConcurrency = Number(process.env.SCAN_CONCURRENCY ?? 3);
+const configuredConcurrency = Number(process.env.SCAN_CONCURRENCY ?? 6);
 const SCAN_CONCURRENCY = Number.isInteger(configuredConcurrency)
-  ? Math.max(1, Math.min(3, configuredConcurrency)) : 3;
+  ? Math.max(1, Math.min(6, configuredConcurrency)) : 6;
 async function runBounded(items, concurrency, worker) {
   let next = 0;
   await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, async () => {
@@ -702,6 +702,9 @@ async function main() {
   const wethForProbe = cfg.tokens.WETH;
   const factoryCache = new Map();
   const v4PoolProbeCache = new Map();
+  // Distribute independent factory/state reads across the configured RPC endpoints.
+  // This keeps the dRPC endpoint from receiving every pool-preflight request.
+  let poolProbeEndpointCursor = 0;
   async function hasConfiguredPool(venue, token) {
     let anyExists = false;
     for (const fee of feeOptions(venue)) {
@@ -713,10 +716,11 @@ async function main() {
       // If all endpoints are cooling, use only the endpoint nearest recovery.
       // An inconclusive RPC outage is never treated as proof a pool is absent.
       const probeNow = Date.now();
-      const healthyProbeEndpoints = quoteProviders.map((_, index) => index)
-        .filter(index => quoteEndpointCooldownUntil[index] <= probeNow);
-      const coolingProbeEndpoints = quoteProviders.map((_, index) => index)
-        .filter(index => quoteEndpointCooldownUntil[index] > probeNow)
+      const probeStart = poolProbeEndpointCursor++ % quoteProviders.length;
+      const endpointOrder = Array.from({ length: quoteProviders.length }, (_, offset) =>
+        (probeStart + offset) % quoteProviders.length);
+      const healthyProbeEndpoints = endpointOrder.filter(index => quoteEndpointCooldownUntil[index] <= probeNow);
+      const coolingProbeEndpoints = endpointOrder.filter(index => quoteEndpointCooldownUntil[index] > probeNow)
         .sort((a, b) => quoteEndpointCooldownUntil[a] - quoteEndpointCooldownUntil[b]);
       const probeEndpointOrder = healthyProbeEndpoints.length
         ? healthyProbeEndpoints : coolingProbeEndpoints.slice(0, 1);
