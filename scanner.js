@@ -1027,7 +1027,13 @@ async function main() {
   const reserveBalanceForDiscovery = await new ethers.Contract(
     cfg.tokens.WETH.address, AAVE_RESERVE_ABI, provider
   ).balanceOf(wethAToken, { blockTag: block });
-  await runBounded(triangleTasks, Math.min(3, SCAN_CONCURRENCY), async task => {
+  // Spread report-only triangle discovery across the same rotating scan batches
+  // as discovered-token coverage. Every triangle combination is still checked
+  // over three scan runs, while each individual run does only one-third of the work.
+  const triangleBatchTasks = triangleTasks.filter((_, index) =>
+    index % DISCOVERED_TOKEN_BATCHES === discoveredBatchIndex);
+  console.log(`Three-hop discovery batch ${discoveredBatchIndex + 1}/${DISCOVERED_TOKEN_BATCHES}: ${triangleBatchTasks.length}/${triangleTasks.length} routes this run.`);
+  await runBounded(triangleBatchTasks, Math.min(3, SCAN_CONCURRENCY), async task => {
     threeHopStats.routesTested++;
     if (task.amountIn > reserveBalanceForDiscovery) return;
     const feeA = feeOptions(task.venueA)[0];
