@@ -245,9 +245,13 @@ const allTokens = { ...cfg.tokens, ...discoveredTokens };
 const configuredBatchCount = Number(process.env.DISCOVERED_TOKEN_BATCHES ?? 3);
 const DISCOVERED_TOKEN_BATCHES = Number.isInteger(configuredBatchCount)
   ? Math.max(1, Math.min(10, configuredBatchCount)) : 3;
-const workflowRunNumber = Number(process.env.GITHUB_RUN_NUMBER ?? 1);
-const discoveredBatchIndex = Number.isSafeInteger(workflowRunNumber) && workflowRunNumber > 0
-  ? (workflowRunNumber - 1) % DISCOVERED_TOKEN_BATCHES : 0;
+// Rotate by the 10-minute scan slot, not GITHUB_RUN_NUMBER. GitHub increments
+// run_number for validation-only push/PR runs too, which previously caused skipped
+// or repeated discovery batches. With the 10-minute schedule, three slots cover all
+// discovered tokens over 30 minutes. Manual reruns in the same slot are deterministic.
+const scanSlot = Math.floor(Date.now() / 600000);
+const discoveredBatchIndex = scanSlot % DISCOVERED_TOKEN_BATCHES;
+const workflowRunNumber = Number(process.env.GITHUB_RUN_NUMBER ?? 0);
 const coreTokenEntries = Object.entries(cfg.tokens);
 const discoveredTokenEntries = Object.entries(discoveredTokens)
   .filter((_, index) => index % DISCOVERED_TOKEN_BATCHES === discoveredBatchIndex);
@@ -769,7 +773,7 @@ async function main() {
         } catch (error) {
           const kind = classifyQuoteError(error);
           poolProbeStats.probeErrors++;
-          if (!["rpc_transient", "rpc_rate_limited"].includes(kind) || endpoint === quoteProviders.length - 1) {
+          if (!["rpc_transient", "rpc_rate_limited"].includes(kind) || endpoint === probeEndpointOrder[probeEndpointOrder.length - 1]) {
             // An inconclusive preflight is not permission to fan out quote calls.
             // Skip this venue/fee for this cycle; the next scan retries discovery.
             break;
@@ -791,10 +795,13 @@ async function main() {
     for (const venue of scanVenues) poolProbeTasks.push({ midName, midToken, venue });
   }
   poolProbeStats.pairsChecked = poolProbeTasks.length;
+  const poolProbeStartedAt = Date.now();
   await runBounded(poolProbeTasks, Math.min(SCAN_CONCURRENCY, 6), async task => {
     await hasConfiguredPool(task.venue, task.midToken);
   });
+  poolProbeStats.durationMs = Date.now() - poolProbeStartedAt;
   stats.poolProbe = poolProbeStats;
+  console.log("Pool-probe stage: " + JSON.stringify(poolProbeStats));
   for (const amounts of cfg.scanAmounts) {
     const baseToken = cfg.tokens[amounts.token];
     if (!baseToken || amounts.token !== "WETH") continue;
@@ -828,6 +835,7 @@ async function main() {
     }
   }
 
+  const routeQuoteStartedAt = Date.now();
   await runBounded(tasks, SCAN_CONCURRENCY, async task => {
     const { amounts, baseToken, midName, midToken, amountText, amountIn, buy, sell, buyFee, sellFee } = task;
     stats.routeQuotesAttempted++;
@@ -1000,6 +1008,14 @@ async function main() {
       });
     }
   });
+
+  stats.routeQuoteStageDurationMs = Date.now() - routeQuoteStartedAt;
+  console.log("Route-quote stage: " + JSON.stringify({
+    durationMs: stats.routeQuoteStageDurationMs,
+    tasks: tasks.length,
+    routeQuotesAttempted: stats.routeQuotesAttempted,
+    quoteFailures: stats.quoteFailures
+  }));
 
   // REPORT-ONLY three-hop discovery. These rows are deliberately kept out of
   // "candidates" and "discoveryOnlyCandidates", which are the only executor inputs.
