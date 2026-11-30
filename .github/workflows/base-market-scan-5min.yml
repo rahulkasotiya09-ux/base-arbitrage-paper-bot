@@ -83,7 +83,7 @@ jobs:
   scan-and-execute:
     # Run scans for scheduled, manual, and trusted main-branch push events.
     # Never execute live trading from pull_request events.
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'push'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -128,7 +128,7 @@ jobs:
           GAS_BUFFER_BPS: "20000"
           SCAN_CONCURRENCY: "3"
           DISCOVERY_CONCURRENCY: "3"
-          DISCOVERED_TOKEN_BATCHES: "1"
+          DISCOVERED_TOKEN_BATCHES: "3"
         run: npm start
 
       - name: Upload scan results
