@@ -391,12 +391,16 @@ async function quote(venue, tokenIn, tokenOut, amountIn, fee, blockTag) {
       } else {
         endpointStats.consecutiveTransientFailures = 0;
       }
-      // Retry only transport/rate-limit failures. A deterministic eth_call
-      // revert is a route/quote failure, not evidence that another RPC will help.
-      if (!["rpc_transient", "rpc_rate_limited"].includes(kind)) break;
+      // Retry transport/rate-limit failures across providers. Also retry a generic
+      // eth_call revert once on one alternate provider: some Base RPCs return
+      // endpoint-specific "Unexpected error" reverts for otherwise valid quotes.
+      // Explicit no-pool/liquidity errors remain non-retryable.
+      const retryable = kind === "rpc_transient" || kind === "rpc_rate_limited" ||
+        (kind === "contract_revert" && attempt === 0 && quoteProviders.length > 1);
+      if (!retryable) break;
       if (attempt + 1 < quoteProviders.length) {
         quoteRetryStats.retries++;
-        await wait(kind === "rpc_rate_limited" ? 250 : 100);
+        await wait(kind === "rpc_rate_limited" ? 250 : kind === "contract_revert" ? 75 : 100);
       }
     }
   }
