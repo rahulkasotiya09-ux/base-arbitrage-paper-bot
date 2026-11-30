@@ -239,7 +239,20 @@ try {
   }
 } catch { /* Discovery may be unavailable; continue with configured tokens. */ }
 const allTokens = { ...cfg.tokens, ...discoveredTokens };
-const tokenEntries = Object.entries(allTokens);
+// Rotate discovered-token coverage across consecutive GitHub workflow runs.
+// Every run still scans all configured core tokens; the full discovered watchlist
+// is covered over DISCOVERED_TOKEN_BATCHES runs without dropping any token.
+const configuredBatchCount = Number(process.env.DISCOVERED_TOKEN_BATCHES ?? 3);
+const DISCOVERED_TOKEN_BATCHES = Number.isInteger(configuredBatchCount)
+  ? Math.max(1, Math.min(10, configuredBatchCount)) : 3;
+const workflowRunNumber = Number(process.env.GITHUB_RUN_NUMBER ?? 1);
+const discoveredBatchIndex = Number.isSafeInteger(workflowRunNumber) && workflowRunNumber > 0
+  ? (workflowRunNumber - 1) % DISCOVERED_TOKEN_BATCHES : 0;
+const coreTokenEntries = Object.entries(cfg.tokens);
+const discoveredTokenEntries = Object.entries(discoveredTokens)
+  .filter((_, index) => index % DISCOVERED_TOKEN_BATCHES === discoveredBatchIndex);
+const tokenEntries = [...coreTokenEntries, ...discoveredTokenEntries];
+console.log(`Token scan batch ${discoveredBatchIndex + 1}/${DISCOVERED_TOKEN_BATCHES}: ${coreTokenEntries.length} configured + ${discoveredTokenEntries.length}/${Object.keys(discoveredTokens).length} discovered tokens (run #${workflowRunNumber || "local"}).`);
 const parse = (n, d) => ethers.parseUnits(String(n), d);
 
 // Add logarithmic midpoint sizes where adjacent configured samples are far apart.
