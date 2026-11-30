@@ -511,13 +511,11 @@ function cachedQuote(venue, tokenIn, tokenOut, amountIn, fee, blockTag) {
   if (!quoteCache.has(key)) quoteCache.set(key, quote(venue, tokenIn, tokenOut, amountIn, fee, blockTag));
   return quoteCache.get(key);
 }
-// Keep RPC pressure below common public Base endpoint limits. Override only
-// with a provider whose documented request capacity supports higher concurrency.
-// Public Base RPCs are burst-sensitive. Keep the default conservative;
-// users with a dedicated high-capacity RPC may explicitly raise this to 4.
-const configuredConcurrency = Number(process.env.SCAN_CONCURRENCY ?? 3);
+// Reduce RPC bursts for rate-limited Base providers while preserving the
+// complete route/pool task list. Keep scan workers at 1-2; do not drop discovery tasks.
+const configuredConcurrency = Number(process.env.SCAN_CONCURRENCY ?? 2);
 const SCAN_CONCURRENCY = Number.isInteger(configuredConcurrency)
-  ? Math.max(1, Math.min(4, configuredConcurrency)) : 3;
+  ? Math.max(1, Math.min(2, configuredConcurrency)) : 2;
 async function runBounded(items, concurrency, worker) {
   let next = 0;
   await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, async () => {
