@@ -473,7 +473,7 @@ function classifyQuoteError(error) {
     try {
       const reason = ethers.AbiCoder.defaultAbiCoder()
         .decode(["string"], "0x" + candidate.slice(10))[0].toLowerCase();
-      if (/unexpected error/.test(reason)) return "quoter_revert";
+      if (/unexpected error/.test(reason)) return "contract_revert";
       if (/pool|liquidity|tick|price limit|insufficient output/.test(reason)) return "no_pool_or_liquidity";
       return "contract_revert";
     } catch {}
@@ -482,7 +482,7 @@ function classifyQuoteError(error) {
   // Explicit EVM revert signatures take precedence over generic SERVER_ERROR
   // wrappers. They are contract execution results, not transport failures.
   if (/call_exception|execution reverted|missing revert data/.test(message)) {
-    if (/unexpected error/.test(message)) return "quoter_revert";
+    if (/unexpected error/.test(message)) return "contract_revert";
     if (/poolnotinitialized|pool not initialized|pool does not exist|pool not found|insufficient liquidity|insufficient_output|no liquidity|zero_active_liquidity/.test(message)) return "no_pool_or_liquidity";
     return "contract_revert";
   }
