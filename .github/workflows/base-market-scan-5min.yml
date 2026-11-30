@@ -43,7 +43,7 @@ concurrency:
 
 jobs:
   validate:
-    if: github.event_name != 'schedule'
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -81,7 +81,7 @@ jobs:
         run: forge test --threads 1 --fork-url "$BASE_RPC_URL" -vvv
 
   scan-and-execute:
-    if: always() && (github.event_name == 'schedule' || needs.validate.result == 'success')
+    if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.validate.result == 'success')
     needs: [validate]
     runs-on: ubuntu-latest
     timeout-minutes: 20
