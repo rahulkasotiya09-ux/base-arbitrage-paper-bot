@@ -388,7 +388,7 @@ async function quote(venue, tokenIn, tokenOut, amountIn, fee, blockTag) {
       lastError = error;
       const kind = classifyQuoteError(error);
       endpointStats.failureKinds[kind] = (endpointStats.failureKinds[kind] ?? 0) + 1;
-      if (["v4", "slipstream"].includes(venue.type) && quoteFailureSamples.length < 32) {
+      if (["v3", "v4", "slipstream"].includes(venue.type) && quoteFailureSamples.length < 48) {
         const rawData = error?.data ?? error?.info?.error?.data ?? error?.error?.data ?? null;
         quoteFailureSamples.push({
           venue: venue.name, tokenIn: tokenIn.symbol ?? tokenIn.address,
@@ -460,12 +460,35 @@ function classifyQuoteError(error) {
     error?.shortMessage, error?.reason, error?.message,
     error?.info?.error?.message, error?.cause?.message, error
   ].filter(Boolean).join(" ").toLowerCase();
+
+  // Decode Solidity Error(string) before inspecting nested JSON-RPC messages.
+  // Some providers wrap an on-chain quoter revert in SERVER_ERROR text, which
+  // previously caused deterministic EVM reverts to be mislabelled as RPC outages.
+  const revertDataCandidates = [
+    error?.data, error?.info?.error?.data, error?.error?.data,
+    error?.info?.data, error?.cause?.data
+  ];
+  for (const candidate of revertDataCandidates) {
+    if (typeof candidate !== "string" || !/^0x08c379a0[0-9a-fA-F]+$/.test(candidate)) continue;
+    try {
+      const reason = ethers.AbiCoder.defaultAbiCoder()
+        .decode(["string"], "0x" + candidate.slice(10))[0].toLowerCase();
+      if (/unexpected error/.test(reason)) return "quoter_revert";
+      if (/pool|liquidity|tick|price limit|insufficient output/.test(reason)) return "no_pool_or_liquidity";
+      return "contract_revert";
+    } catch {}
+  }
+
+  // Explicit EVM revert signatures take precedence over generic SERVER_ERROR
+  // wrappers. They are contract execution results, not transport failures.
+  if (/call_exception|execution reverted|missing revert data/.test(message)) {
+    if (/unexpected error/.test(message)) return "quoter_revert";
+    if (/poolnotinitialized|pool not initialized|pool does not exist|pool not found|insufficient liquidity|insufficient_output|no liquidity|zero_active_liquidity/.test(message)) return "no_pool_or_liquidity";
+    return "contract_revert";
+  }
   if (/429|rate.?limit|too many requests|25\/second|request limit/.test(message)) return "rpc_rate_limited";
   if (/timeout|timed out|etimedout|econnreset|econnrefused|eai_again|socket hang up|failed to fetch|network_error|server_error|502|503|504|520|522|524/.test(message)) return "rpc_transient";
   if (/slipstream_pool_not_found|slipstream_invalid_tick_spacing|v4_pool_not_initialized|poolnotinitialized|pool not initialized|pool does not exist|pool not found|insufficient liquidity|insufficient_output|no liquidity|zero_active_liquidity/.test(message)) return "no_pool_or_liquidity";
-  // A generic eth_call revert can be endpoint-specific or have missing revert
-  // data. Retry one alternate RPC before treating it as a genuine no-pool result.
-  if (/call_exception|execution reverted|missing revert data/.test(message)) return "contract_revert";
   return "other_quote_error";
 }
 
