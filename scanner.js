@@ -322,17 +322,13 @@ const tokenEntries = [...coreTokenEntries, ...discoveredTokenEntries];
 console.log(`Token scan batch ${discoveredBatchIndex + 1}/${DISCOVERED_TOKEN_BATCHES}: ${coreTokenEntries.length} configured + ${discoveredTokenEntries.length}/${Object.keys(discoveredTokens).length} discovered tokens (run #${workflowRunNumber || "local"}).`);
 const parse = (n, d) => ethers.parseUnits(String(n), d);
 
-// Keep the exact configured size samples (plus the dynamic Aave maximum).
-// Synthetic midpoint sizes multiplied every token/venue route into many extra
-// quote tasks without improving token or DEX coverage.
+// Test every configured amount size plus the dynamic Aave maximum.
+// Arbitrage spreads can appear only within a narrow size range: small sizes may
+// be eaten by fixed gas costs, while large sizes suffer price impact. Sampling
+// only four points can skip the profitable interval, so preserve all configured
+// sizes even when this adds quote work. No profit or execution filter is relaxed.
 function adaptiveAmountSamples(amounts) {
-  const unique = [...new Set(amounts.map(String))].sort((a, b) => Number(a) - Number(b));
-  if (unique.length <= 4) return unique;
-  // Keep representative small, middle, large and maximum-liquidity sizes.
-  // Token and venue coverage is unchanged; fewer redundant sizes reduce quote RPCs.
-  const indexes = [0, Math.floor((unique.length - 1) / 3),
-    Math.floor(2 * (unique.length - 1) / 3), unique.length - 1];
-  return [...new Set(indexes.map(index => unique[index]))];
+  return [...new Set(amounts.map(String))].sort((a, b) => Number(a) - Number(b));
 }
 
 const quoteFailureKinds = Object.create(null);
