@@ -306,7 +306,13 @@ const parse = (n, d) => ethers.parseUnits(String(n), d);
 // Synthetic midpoint sizes multiplied every token/venue route into many extra
 // quote tasks without improving token or DEX coverage.
 function adaptiveAmountSamples(amounts) {
-  return [...new Set(amounts.map(String))].sort((a, b) => Number(a) - Number(b));
+  const unique = [...new Set(amounts.map(String))].sort((a, b) => Number(a) - Number(b));
+  if (unique.length <= 4) return unique;
+  // Keep representative small, middle, large and maximum-liquidity sizes.
+  // Token and venue coverage is unchanged; fewer redundant sizes reduce quote RPCs.
+  const indexes = [0, Math.floor((unique.length - 1) / 3),
+    Math.floor(2 * (unique.length - 1) / 3), unique.length - 1];
+  return [...new Set(indexes.map(index => unique[index]))];
 }
 
 const quoteFailureKinds = Object.create(null);
