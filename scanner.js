@@ -49,6 +49,10 @@ function rpcRateForUrl(url) {
     : /publicnode/.test(host) ? PUBLICNODE_RPC_RATE : DEFAULT_RPC_RATE;
   return Number.isFinite(configured) ? Math.max(1, Math.min(100, configured)) : 8;
 }
+const QUOTE_RPC_TIMEOUT_MS = Number(process.env.QUOTE_RPC_TIMEOUT_MS ?? 8000);
+if (!Number.isInteger(QUOTE_RPC_TIMEOUT_MS) || QUOTE_RPC_TIMEOUT_MS < 1000 || QUOTE_RPC_TIMEOUT_MS > 30000) {
+  throw new Error("QUOTE_RPC_TIMEOUT_MS must be an integer between 1000 and 30000");
+}
 class RateLimitedJsonRpcProvider extends ethers.JsonRpcProvider {
   constructor(url, chainId, options, requestsPerSecond) {
     super(url, chainId, options);
@@ -73,7 +77,26 @@ class RateLimitedJsonRpcProvider extends ethers.JsonRpcProvider {
     this.nextRequestAt = Date.now() + this.requestIntervalMs;
     this.rpcRequestCount++;
     release();
-    return super._send(payload);
+
+    // A stalled RPC must not pin a scan worker for minutes. Race each endpoint
+    // request against a bounded timeout so quote() can immediately try its next
+    // healthy provider. The underlying fetch may finish later, but it cannot
+    // block this worker or the provider's rate-limit queue.
+    let timeout;
+    try {
+      return await Promise.race([
+        super._send(payload),
+        new Promise((_, reject) => {
+          timeout = setTimeout(() => {
+            const error = new Error(`RPC request timed out after ${QUOTE_RPC_TIMEOUT_MS} ms`);
+            error.code = "RPC_TIMEOUT";
+            reject(error);
+          }, QUOTE_RPC_TIMEOUT_MS);
+        })
+      ]);
+    } finally {
+      if (timeout) clearTimeout(timeout);
+    }
   }
 }
 const quoteProviders = quoteRpcUrls.map(url =>
