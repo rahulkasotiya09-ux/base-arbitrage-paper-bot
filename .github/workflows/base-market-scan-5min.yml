@@ -2,6 +2,8 @@
 name: Base Arbitrage Bot - All in One
 
 on:
+  schedule:
+    - cron: '*/10 * * * *'
   workflow_dispatch:
   push:
     branches: [main]
@@ -43,7 +45,8 @@ concurrency:
 
 jobs:
   validate:
-    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    # Validate code for pushes/PRs and also before every scheduled or manual scan.
+    if: github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -81,8 +84,8 @@ jobs:
         run: forge test --threads 1 --fork-url "$BASE_RPC_URL" -vvv
 
   scan-and-execute:
-    # Run scans for scheduled, manual, and trusted main-branch push events.
-    # Never execute live trading from pull_request events.
+    # Run the scanner on the 10-minute cron and manual dispatch only.
+    # Never execute the scanner or live trading from push/PR validation events.
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 40
