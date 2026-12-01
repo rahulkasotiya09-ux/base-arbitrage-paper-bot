@@ -35,7 +35,43 @@ const fallbackRpcUrls = (process.env.RPC_FALLBACK_URLS ??
   "https://base-rpc.publicnode.com")
   .split(",").map(url => url.trim()).filter(Boolean);
 const quoteRpcUrls = [...new Set([rpc, ...fallbackRpcUrls, configuredRpc])];
-const quoteProviders = quoteRpcUrls.map(url => new ethers.JsonRpcProvider(url, cfg.chainId, { staticNetwork: true, batchMaxCount: 1 }));
+// A worker limit is not an RPC rate limit. Keep up to 100 scan workers while
+// pacing every JSON-RPC request independently on each endpoint. Eight requests/sec
+// is a conservative default for free-tier endpoints; override with
+// RPC_REQUESTS_PER_SECOND only when the provider's published quota supports it.
+const configuredRpcRate = Number(process.env.RPC_REQUESTS_PER_SECOND ?? 8);
+const RPC_REQUESTS_PER_SECOND = Number.isFinite(configuredRpcRate)
+  ? Math.max(1, Math.min(100, configuredRpcRate)) : 8;
+const RPC_REQUEST_INTERVAL_MS = 1000 / RPC_REQUESTS_PER_SECOND;
+class RateLimitedJsonRpcProvider extends ethers.JsonRpcProvider {
+  constructor(url, chainId, options, requestsPerSecond) {
+    super(url, chainId, options);
+    this.requestIntervalMs = 1000 / requestsPerSecond;
+    this.nextRequestAt = 0;
+    this.requestQueue = Promise.resolve();
+    this.rateLimitWaitMs = 0;
+    this.rpcRequestCount = 0;
+  }
+  async _send(payload) {
+    let release;
+    const turn = new Promise(resolve => { release = resolve; });
+    const previous = this.requestQueue;
+    this.requestQueue = turn;
+    await previous;
+    const delay = Math.max(0, this.nextRequestAt - Date.now());
+    if (delay > 0) {
+      this.rateLimitWaitMs += delay;
+      await wait(delay);
+    }
+    this.nextRequestAt = Date.now() + this.requestIntervalMs;
+    this.rpcRequestCount++;
+    release();
+    return super._send(payload);
+  }
+}
+const quoteProviders = quoteRpcUrls.map(url =>
+  new RateLimitedJsonRpcProvider(url, cfg.chainId,
+    { staticNetwork: true, batchMaxCount: 1 }, RPC_REQUESTS_PER_SECOND));
 const quoteEndpointStats = quoteRpcUrls.map((url, index) => {
   let host = `custom-rpc-${index + 1}`;
   try { host = new URL(url).hostname; } catch {}
@@ -533,7 +569,7 @@ function cachedQuote(venue, tokenIn, tokenOut, amountIn, fee, blockTag) {
 // Keep quote workers bounded to avoid exceeding the endpoint's request-rate limit.
 const configuredConcurrency = Number(process.env.SCAN_CONCURRENCY ?? 6);
 const SCAN_CONCURRENCY = Number.isInteger(configuredConcurrency)
-  ? Math.max(1, Math.min(6, configuredConcurrency)) : 6;
+  ? Math.max(1, Math.min(100, configuredConcurrency)) : 6;
 async function runBounded(items, concurrency, worker) {
   let next = 0;
   await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, async () => {
@@ -796,7 +832,7 @@ async function main() {
   }
   poolProbeStats.pairsChecked = poolProbeTasks.length;
   const poolProbeStartedAt = Date.now();
-  await runBounded(poolProbeTasks, Math.min(SCAN_CONCURRENCY, 6), async task => {
+  await runBounded(poolProbeTasks, SCAN_CONCURRENCY, async task => {
     await hasConfiguredPool(task.venue, task.midToken);
   });
   poolProbeStats.durationMs = Date.now() - poolProbeStartedAt;
@@ -1107,7 +1143,7 @@ async function main() {
     gasLimitEstimate: cfg.gasLimitEstimate,
     stats: { ...stats, executionVenueStatus: Object.fromEntries(executionVenueStatus), feeEstimateFailureKinds, feeEstimateFailureSamples,
       quoteFailureKinds, quoteVenueStats, quoteRetryStats, quoteEndpointStats,
-      v4PreflightStats, slipstreamPoolPreflightStats, quoteFailureSamples, quoteRpcEndpoints: quoteProviders.length },
+      v4PreflightStats, slipstreamPoolPreflightStats, quoteFailureSamples, quoteRpcEndpoints: quoteProviders.length, rpcRequestsPerSecondPerEndpoint: RPC_REQUESTS_PER_SECOND, rpcTransportStats: quoteProviders.map((p, i) => ({ endpoint: quoteEndpointStats[i].endpoint, requests: p.rpcRequestCount, rateLimitWaitMs: p.rateLimitWaitMs })) },
     candidates: rows,
     discoveryOnlyCandidates: discoveryOnlyRows,
     threeHopDiscoveryCandidates,
@@ -1127,7 +1163,7 @@ async function main() {
   for (const r of rows.slice(0, 20)) console.log(r.base + " " + r.amountIn + " | " + r.buyVenue + " -> " + r.sellVenue + " | net=" + r.estimatedNetProfit);
   console.log("Scan diagnostics:", JSON.stringify({ ...stats, feeEstimateFailureKinds, feeEstimateFailureSamples,
     quoteFailureKinds, quoteVenueStats, quoteRetryStats, quoteEndpointStats,
-    v4PreflightStats, quoteFailureSamples, quoteRpcEndpoints: quoteProviders.length }));
+    v4PreflightStats, quoteFailureSamples, quoteRpcEndpoints: quoteProviders.length, rpcRequestsPerSecondPerEndpoint: RPC_REQUESTS_PER_SECOND, rpcTransportStats: quoteProviders.map((p, i) => ({ endpoint: quoteEndpointStats[i].endpoint, requests: p.rpcRequestCount, rateLimitWaitMs: p.rateLimitWaitMs })) }));
   if (!rows.length) console.log("No executor-compatible candidates passed Aave premium, estimated L2 + L1 fees, and minimum-profit filters.");
 }
 main().catch(e => { console.error(e); process.exitCode = 1; });
