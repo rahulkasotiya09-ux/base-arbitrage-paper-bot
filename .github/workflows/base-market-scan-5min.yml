@@ -92,7 +92,7 @@ jobs:
       - name: Checkout bot source
         uses: actions/checkout@v4
         with:
-          ref: main
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -130,6 +130,7 @@ jobs:
           SLIPPAGE_BPS: "30"
           GAS_BUFFER_BPS: "20000"
           SCAN_CONCURRENCY: "100"
+          QUOTE_RPC_TIMEOUT_MS: "8000"
           RPC_REQUESTS_PER_SECOND: "18"
           ALCHEMY_RPC_REQUESTS_PER_SECOND: "18"
           PUBLICNODE_RPC_REQUESTS_PER_SECOND: "12"
