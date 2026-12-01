@@ -127,11 +127,12 @@ jobs:
           SLIPPAGE_BPS: "30"
           GAS_BUFFER_BPS: "20000"
           SCAN_CONCURRENCY: "100"
-          RPC_REQUESTS_PER_SECOND: "8"
-          ALCHEMY_RPC_REQUESTS_PER_SECOND: "12"
-          PUBLICNODE_RPC_REQUESTS_PER_SECOND: "6"
+          RPC_REQUESTS_PER_SECOND: "12"
+          ALCHEMY_RPC_REQUESTS_PER_SECOND: "16"
+          PUBLICNODE_RPC_REQUESTS_PER_SECOND: "10"
           DISCOVERY_CONCURRENCY: "3"
           DISCOVERED_TOKEN_BATCHES: "3"
+          ENABLE_THREE_HOP_DISCOVERY: "false"
         run: npm start
 
       - name: Upload scan results
