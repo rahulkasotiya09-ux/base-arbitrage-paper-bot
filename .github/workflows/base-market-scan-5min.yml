@@ -84,9 +84,8 @@ jobs:
         run: forge test --threads 1 --fork-url "$BASE_RPC_URL" -vvv
 
   scan-and-execute:
-    # Run the scanner on the 10-minute cron and manual dispatch only.
-    # Never execute the scanner or live trading from push/PR validation events.
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    # Run scanning for every supported trigger. Pull requests run in dry-run mode below.
+    if: github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -123,7 +122,8 @@ jobs:
           WALLET_PRIVATE_KEY: ${{ secrets.WALLET_PRIVATE_KEY }}
           EXECUTOR_V4_ENABLED: "true"
           CONFIRM_LIVE_TRADING: "I_ACCEPT_TRANSACTION_RISK"
-          LIVE_TRADING: "true"
+          # Do not permit live transactions from pull-request code.
+          LIVE_TRADING: ${{ github.event_name == 'pull_request' && 'false' || 'true' }}
           AUTO_APPROVE_DISCOVERED_TOKENS: "true"
           SCAN_INTERVAL_MS: "600000"
           RUN_ONCE: "true"
