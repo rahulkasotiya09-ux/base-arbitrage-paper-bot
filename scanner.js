@@ -326,7 +326,29 @@ async function quote(venue, tokenIn, tokenOut, amountIn, fee, blockTag) {
   const firstProvider = quoteProviderCursor++ % quoteProviders.length;
   let lastError;
   const now = Date.now();
-  const endpointOrder = Array.from({ length: quoteProviders.length }, (_, offset) => (firstProvider + offset) % quoteProviders.length);
+  // Rank quote RPCs by observed latency and reliability. Alchemy/PublicNode
+  // are preferred on cold start; dRPC remains an enabled fallback, but a slow
+  // or rate-limited endpoint must not receive half of every quote batch.
+  const endpointScore = index => {
+    const stats = quoteEndpointStats[index];
+    const host = stats.endpoint.toLowerCase();
+    const coldStartPreference = /alchemy/.test(host) ? 0 : /publicnode/.test(host) ? 100 : 200;
+    const averageLatency = stats.calls ? stats.totalLatencyMs / stats.calls : coldStartPreference;
+    const rateLimited = stats.failureKinds.rpc_rate_limited ?? 0;
+    const failureRatio = stats.calls ? stats.failures / stats.calls : 0;
+    return averageLatency + rateLimited * 1500 + failureRatio * 5000;
+  };
+  const rankedEndpoints = Array.from({ length: quoteProviders.length }, (_, index) => index)
+    .sort((a, b) => endpointScore(a) - endpointScore(b));
+  // Spread primary traffic over the two healthiest endpoints; keep every other
+  // configured endpoint available as a fallback when transport errors occur.
+  const preferredCount = Math.min(2, rankedEndpoints.length);
+  const rotation = quoteProviderCursor++ % preferredCount;
+  const preferred = rankedEndpoints.slice(0, preferredCount);
+  const endpointOrder = [
+    ...preferred.slice(rotation), ...preferred.slice(0, rotation),
+    ...rankedEndpoints.slice(preferredCount)
+  ];
   const venueCooldowns = new Map(endpointOrder.map(index => [
     index, quoteVenueEndpointCooldownUntil.get(venueEndpointKey(venue.name, index)) ?? 0
   ]));
@@ -482,12 +504,11 @@ async function quote(venue, tokenIn, tokenOut, amountIn, fee, blockTag) {
         quoteVenueEndpointTransientFailures.set(venueEndpointKey(venue.name, providerIndex), 0);
         endpointStats.consecutiveTransientFailures = 0;
       }
-      // Retry transport/rate-limit failures across providers. Also retry a generic
-      // eth_call revert once on one alternate provider: some Base RPCs return
-      // endpoint-specific "Unexpected error" reverts for otherwise valid quotes.
-      // Explicit no-pool/liquidity errors remain non-retryable.
-      const retryable = kind === "rpc_transient" || kind === "rpc_rate_limited" ||
-        (kind === "contract_revert" && attempt === 0 && quoteProviders.length > 1);
+      // Only retry transport/rate-limit failures on another endpoint.
+      // A Solidity eth_call revert (including "Unexpected error" and SPL) is
+      // deterministic for the same block and calldata; replaying it on every RPC
+      // wastes seconds and amplifies provider load without improving coverage.
+      const retryable = kind === "rpc_transient" || kind === "rpc_rate_limited";
       if (!retryable) break;
       if (attempt + 1 < quoteProviders.length) {
         quoteRetryStats.retries++;
@@ -544,6 +565,7 @@ function classifyQuoteError(error) {
     try {
       const reason = ethers.AbiCoder.defaultAbiCoder()
         .decode(["string"], "0x" + candidate.slice(10))[0].toLowerCase();
+      if (/^spl$|sqrt.?price.?limit/.test(reason)) return "quote_revert_sqrt_price_limit";
       if (/unexpected error/.test(reason)) return "contract_revert";
       if (/pool|liquidity|tick|price limit|insufficient output/.test(reason)) return "no_pool_or_liquidity";
       return "contract_revert";
@@ -553,6 +575,7 @@ function classifyQuoteError(error) {
   // Explicit EVM revert signatures take precedence over generic SERVER_ERROR
   // wrappers. They are contract execution results, not transport failures.
   if (/call_exception|execution reverted|missing revert data/.test(message)) {
+    if (/(?:reason|revert(?:ed)?[^a-z]{0,12})["']?spl["']?|\bspl\b|sqrt.?price.?limit/.test(message)) return "quote_revert_sqrt_price_limit";
     if (/unexpected error/.test(message)) return "contract_revert";
     if (/poolnotinitialized|pool not initialized|pool does not exist|pool not found|insufficient liquidity|insufficient_output|no liquidity|zero_active_liquidity/.test(message)) return "no_pool_or_liquidity";
     return "contract_revert";
