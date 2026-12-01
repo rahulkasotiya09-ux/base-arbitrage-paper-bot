@@ -35,17 +35,24 @@ const fallbackRpcUrls = (process.env.RPC_FALLBACK_URLS ??
   "https://base-rpc.publicnode.com")
   .split(",").map(url => url.trim()).filter(Boolean);
 const quoteRpcUrls = [...new Set([rpc, ...fallbackRpcUrls, configuredRpc])];
-// A worker limit is not an RPC rate limit. Keep up to 100 scan workers while
-// pacing every JSON-RPC request independently on each endpoint. Eight requests/sec
-// is a conservative default for free-tier endpoints; override with
-// RPC_REQUESTS_PER_SECOND only when the provider's published quota supports it.
-const configuredRpcRate = Number(process.env.RPC_REQUESTS_PER_SECOND ?? 8);
-const RPC_REQUESTS_PER_SECOND = Number.isFinite(configuredRpcRate)
-  ? Math.max(1, Math.min(100, configuredRpcRate)) : 8;
-const RPC_REQUEST_INTERVAL_MS = 1000 / RPC_REQUESTS_PER_SECOND;
+// A worker limit is not an RPC rate limit. Keep up to 100 scan workers,
+// but pace each provider independently. PublicNode gets a conservative default;
+// Alchemy gets a separately configurable rate so one provider's quota does not
+// unnecessarily throttle the others. All values can be overridden in workflow env.
+const DEFAULT_RPC_RATE = Number(process.env.RPC_REQUESTS_PER_SECOND ?? 8);
+const ALCHEMY_RPC_RATE = Number(process.env.ALCHEMY_RPC_REQUESTS_PER_SECOND ?? 12);
+const PUBLICNODE_RPC_RATE = Number(process.env.PUBLICNODE_RPC_REQUESTS_PER_SECOND ?? 6);
+function rpcRateForUrl(url) {
+  let host = "";
+  try { host = new URL(url).hostname.toLowerCase(); } catch {}
+  const configured = /alchemy/.test(host) ? ALCHEMY_RPC_RATE
+    : /publicnode/.test(host) ? PUBLICNODE_RPC_RATE : DEFAULT_RPC_RATE;
+  return Number.isFinite(configured) ? Math.max(1, Math.min(100, configured)) : 8;
+}
 class RateLimitedJsonRpcProvider extends ethers.JsonRpcProvider {
   constructor(url, chainId, options, requestsPerSecond) {
     super(url, chainId, options);
+    this.requestsPerSecond = requestsPerSecond;
     this.requestIntervalMs = 1000 / requestsPerSecond;
     this.nextRequestAt = 0;
     this.requestQueue = Promise.resolve();
@@ -71,7 +78,7 @@ class RateLimitedJsonRpcProvider extends ethers.JsonRpcProvider {
 }
 const quoteProviders = quoteRpcUrls.map(url =>
   new RateLimitedJsonRpcProvider(url, cfg.chainId,
-    { staticNetwork: true, batchMaxCount: 1 }, RPC_REQUESTS_PER_SECOND));
+    { staticNetwork: true, batchMaxCount: 1 }, rpcRateForUrl(url)));
 const quoteEndpointStats = quoteRpcUrls.map((url, index) => {
   let host = `custom-rpc-${index + 1}`;
   try { host = new URL(url).hostname; } catch {}
@@ -872,9 +879,32 @@ async function main() {
   }
 
   const routeQuoteStartedAt = Date.now();
+  let lastQuoteProgressAt = routeQuoteStartedAt;
+  let lastQuoteProgressCount = 0;
+  console.log("Route-quote stage started: " + JSON.stringify({
+    tasks: tasks.length, workers: SCAN_CONCURRENCY,
+    providerRates: quoteProviders.map((p, i) => ({
+      endpoint: quoteEndpointStats[i].endpoint, requestsPerSecond: p.requestsPerSecond
+    }))
+  }));
   await runBounded(tasks, SCAN_CONCURRENCY, async task => {
     const { amounts, baseToken, midName, midToken, amountText, amountIn, buy, sell, buyFee, sellFee } = task;
     stats.routeQuotesAttempted++;
+    if (stats.routeQuotesAttempted - lastQuoteProgressCount >= 500 ||
+        Date.now() - lastQuoteProgressAt >= 30000) {
+      lastQuoteProgressCount = stats.routeQuotesAttempted;
+      lastQuoteProgressAt = Date.now();
+      console.log("Route-quote progress: " + JSON.stringify({
+        elapsedMs: lastQuoteProgressAt - routeQuoteStartedAt,
+        tasks: tasks.length, quoteLegsStarted: stats.routeQuotesAttempted,
+        quoteFailures: stats.quoteFailures,
+        endpoints: quoteProviders.map((p, i) => ({
+          endpoint: quoteEndpointStats[i].endpoint, requests: p.rpcRequestCount,
+          rateLimitWaitMs: p.rateLimitWaitMs,
+          failures: quoteEndpointStats[i].failures
+        }))
+      }));
+    }
     let midOut = await cachedQuote(buy, baseToken, midToken, amountIn, buyFee, block);
     if (midOut === null || midOut === 0n) { stats.quoteFailures++; return; }
     stats.routeQuotesAttempted++;
@@ -1143,7 +1173,7 @@ async function main() {
     gasLimitEstimate: cfg.gasLimitEstimate,
     stats: { ...stats, executionVenueStatus: Object.fromEntries(executionVenueStatus), feeEstimateFailureKinds, feeEstimateFailureSamples,
       quoteFailureKinds, quoteVenueStats, quoteRetryStats, quoteEndpointStats,
-      v4PreflightStats, slipstreamPoolPreflightStats, quoteFailureSamples, quoteRpcEndpoints: quoteProviders.length, rpcRequestsPerSecondPerEndpoint: RPC_REQUESTS_PER_SECOND, rpcTransportStats: quoteProviders.map((p, i) => ({ endpoint: quoteEndpointStats[i].endpoint, requests: p.rpcRequestCount, rateLimitWaitMs: p.rateLimitWaitMs })) },
+      v4PreflightStats, slipstreamPoolPreflightStats, quoteFailureSamples, quoteRpcEndpoints: quoteProviders.length, rpcRatesPerSecondByEndpoint: quoteProviders.map((p, i) => ({ endpoint: quoteEndpointStats[i].endpoint, requestsPerSecond: p.requestsPerSecond })), rpcTransportStats: quoteProviders.map((p, i) => ({ endpoint: quoteEndpointStats[i].endpoint, requests: p.rpcRequestCount, rateLimitWaitMs: p.rateLimitWaitMs })) },
     candidates: rows,
     discoveryOnlyCandidates: discoveryOnlyRows,
     threeHopDiscoveryCandidates,
@@ -1163,7 +1193,7 @@ async function main() {
   for (const r of rows.slice(0, 20)) console.log(r.base + " " + r.amountIn + " | " + r.buyVenue + " -> " + r.sellVenue + " | net=" + r.estimatedNetProfit);
   console.log("Scan diagnostics:", JSON.stringify({ ...stats, feeEstimateFailureKinds, feeEstimateFailureSamples,
     quoteFailureKinds, quoteVenueStats, quoteRetryStats, quoteEndpointStats,
-    v4PreflightStats, quoteFailureSamples, quoteRpcEndpoints: quoteProviders.length, rpcRequestsPerSecondPerEndpoint: RPC_REQUESTS_PER_SECOND, rpcTransportStats: quoteProviders.map((p, i) => ({ endpoint: quoteEndpointStats[i].endpoint, requests: p.rpcRequestCount, rateLimitWaitMs: p.rateLimitWaitMs })) }));
+    v4PreflightStats, quoteFailureSamples, quoteRpcEndpoints: quoteProviders.length, rpcRatesPerSecondByEndpoint: quoteProviders.map((p, i) => ({ endpoint: quoteEndpointStats[i].endpoint, requestsPerSecond: p.requestsPerSecond })), rpcTransportStats: quoteProviders.map((p, i) => ({ endpoint: quoteEndpointStats[i].endpoint, requests: p.rpcRequestCount, rateLimitWaitMs: p.rateLimitWaitMs })) }));
   if (!rows.length) console.log("No executor-compatible candidates passed Aave premium, estimated L2 + L1 fees, and minimum-profit filters.");
 }
 main().catch(e => { console.error(e); process.exitCode = 1; });
