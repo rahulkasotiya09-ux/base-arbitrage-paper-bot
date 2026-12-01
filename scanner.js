@@ -79,6 +79,26 @@ class RateLimitedJsonRpcProvider extends ethers.JsonRpcProvider {
 const quoteProviders = quoteRpcUrls.map(url =>
   new RateLimitedJsonRpcProvider(url, cfg.chainId,
     { staticNetwork: true, batchMaxCount: 1 }, rpcRateForUrl(url)));
+// Smooth weighted round-robin: give each RPC a share proportional to its own
+// configured request rate. This prevents a 12 req/s PublicNode endpoint from
+// receiving the same share as an 18 req/s Alchemy/dRPC endpoint.
+function buildQuoteProviderSchedule(providers) {
+  const weights = providers.map(provider => Math.max(1, provider.requestsPerSecond));
+  const totalWeight = weights.reduce((sum, weight) => sum + weight, 0);
+  const current = weights.map(() => 0);
+  const schedule = [];
+  for (let slot = 0; slot < totalWeight; slot++) {
+    let selected = 0;
+    for (let i = 0; i < weights.length; i++) {
+      current[i] += weights[i];
+      if (current[i] > current[selected]) selected = i;
+    }
+    schedule.push(selected);
+    current[selected] -= totalWeight;
+  }
+  return schedule;
+}
+const quoteProviderSchedule = buildQuoteProviderSchedule(quoteProviders);
 const quoteEndpointStats = quoteRpcUrls.map((url, index) => {
   let host = `custom-rpc-${index + 1}`;
   try { host = new URL(url).hostname; } catch {}
@@ -323,31 +343,24 @@ const quoteVenueStats = Object.fromEntries(cfg.venues.map(venue => [venue.name, 
 async function quote(venue, tokenIn, tokenOut, amountIn, fee, blockTag) {
   const venueStats = quoteVenueStats[venue.name];
   venueStats.calls++;
-  const firstProvider = quoteProviderCursor++ % quoteProviders.length;
   let lastError;
   const now = Date.now();
-  // Rank quote RPCs by observed latency and reliability. Alchemy/PublicNode
-  // are preferred on cold start; dRPC remains an enabled fallback, but a slow
-  // or rate-limited endpoint must not receive half of every quote batch.
+  // Rank fallbacks by observed latency/reliability, but select the primary RPC
+  // from a weighted schedule so every healthy configured endpoint receives
+  // traffic in proportion to its own safe rate limit.
   const endpointScore = index => {
     const stats = quoteEndpointStats[index];
-    const host = stats.endpoint.toLowerCase();
-    const coldStartPreference = /alchemy/.test(host) ? 0 : /publicnode/.test(host) ? 100 : 200;
-    const averageLatency = stats.calls ? stats.totalLatencyMs / stats.calls : coldStartPreference;
+    const averageLatency = stats.calls ? stats.totalLatencyMs / stats.calls : 0;
     const rateLimited = stats.failureKinds.rpc_rate_limited ?? 0;
     const failureRatio = stats.calls ? stats.failures / stats.calls : 0;
     return averageLatency + rateLimited * 1500 + failureRatio * 5000;
   };
   const rankedEndpoints = Array.from({ length: quoteProviders.length }, (_, index) => index)
     .sort((a, b) => endpointScore(a) - endpointScore(b));
-  // Spread primary traffic over the two healthiest endpoints; keep every other
-  // configured endpoint available as a fallback when transport errors occur.
-  const preferredCount = Math.min(2, rankedEndpoints.length);
-  const rotation = quoteProviderCursor++ % preferredCount;
-  const preferred = rankedEndpoints.slice(0, preferredCount);
+  const scheduledPrimary = quoteProviderSchedule[quoteProviderCursor++ % quoteProviderSchedule.length];
   const endpointOrder = [
-    ...preferred.slice(rotation), ...preferred.slice(0, rotation),
-    ...rankedEndpoints.slice(preferredCount)
+    scheduledPrimary,
+    ...rankedEndpoints.filter(index => index !== scheduledPrimary)
   ];
   const venueCooldowns = new Map(endpointOrder.map(index => [
     index, quoteVenueEndpointCooldownUntil.get(venueEndpointKey(venue.name, index)) ?? 0
@@ -784,9 +797,14 @@ async function main() {
       let exists = false;
       let authoritative = false;
       const probeNow = Date.now();
-      const probeStart = poolProbeEndpointCursor++ % quoteProviders.length;
-      const endpointOrder = Array.from({ length: quoteProviders.length }, (_, offset) =>
-        (probeStart + offset) % quoteProviders.length);
+      const probeStart = quoteProviderSchedule[poolProbeEndpointCursor++ % quoteProviderSchedule.length];
+      const endpointOrder = [
+        probeStart,
+        ...Array.from({ length: quoteProviders.length }, (_, index) => index)
+          .filter(index => index !== probeStart)
+          .sort((a, b) => quoteEndpointStats[a].totalLatencyMs / Math.max(1, quoteEndpointStats[a].calls) -
+            quoteEndpointStats[b].totalLatencyMs / Math.max(1, quoteEndpointStats[b].calls))
+      ];
       const healthyProbeEndpoints = endpointOrder.filter(index => quoteEndpointCooldownUntil[index] <= probeNow);
       const coolingProbeEndpoints = endpointOrder.filter(index => quoteEndpointCooldownUntil[index] > probeNow)
         .sort((a, b) => quoteEndpointCooldownUntil[a] - quoteEndpointCooldownUntil[b]);
