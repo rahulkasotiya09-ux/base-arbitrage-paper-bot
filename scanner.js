@@ -302,18 +302,11 @@ const tokenEntries = [...coreTokenEntries, ...discoveredTokenEntries];
 console.log(`Token scan batch ${discoveredBatchIndex + 1}/${DISCOVERED_TOKEN_BATCHES}: ${coreTokenEntries.length} configured + ${discoveredTokenEntries.length}/${Object.keys(discoveredTokens).length} discovered tokens (run #${workflowRunNumber || "local"}).`);
 const parse = (n, d) => ethers.parseUnits(String(n), d);
 
-// Add logarithmic midpoint sizes where adjacent configured samples are far apart.
+// Keep the exact configured size samples (plus the dynamic Aave maximum).
+// Synthetic midpoint sizes multiplied every token/venue route into many extra
+// quote tasks without improving token or DEX coverage.
 function adaptiveAmountSamples(amounts) {
-  const values = [...new Set(amounts.map(String))].sort((a, b) => Number(a) - Number(b));
-  const expanded = [...values];
-  for (let i = 1; i < values.length; i++) {
-    const low = Number(values[i - 1]), high = Number(values[i]);
-    if (low > 0 && high / low >= 1.8) {
-      const midpoint = Math.sqrt(low * high);
-      expanded.push(Number(midpoint.toPrecision(8)).toString());
-    }
-  }
-  return [...new Set(expanded)].sort((a, b) => Number(a) - Number(b));
+  return [...new Set(amounts.map(String))].sort((a, b) => Number(a) - Number(b));
 }
 
 const quoteFailureKinds = Object.create(null);
@@ -753,15 +746,14 @@ async function main() {
   // This keeps the dRPC endpoint from receiving every pool-preflight request.
   let poolProbeEndpointCursor = 0;
   async function hasConfiguredPool(venue, token) {
-    let anyExists = false;
-    for (const fee of feeOptions(venue)) {
+    // Probe all configured fee tiers concurrently. The previous serial loop
+    // made every token wait through every fee tier before another token's work
+    // could advance. Per-endpoint RPC pacing still protects each provider.
+    const feeResults = await Promise.all(feeOptions(venue).map(async fee => {
       const key = [venue.name, token.address.toLowerCase(), feeKey(fee)].join(":");
-      if (routeableVenueKeys.has(key)) { anyExists = true; continue; }
+      if (routeableVenueKeys.has(key)) return true;
       let exists = false;
       let authoritative = false;
-      // Probe every configured venue/pair/fee, but prefer healthy quote RPCs.
-      // If all endpoints are cooling, use only the endpoint nearest recovery.
-      // An inconclusive RPC outage is never treated as proof a pool is absent.
       const probeNow = Date.now();
       const probeStart = poolProbeEndpointCursor++ % quoteProviders.length;
       const endpointOrder = Array.from({ length: quoteProviders.length }, (_, offset) =>
@@ -816,22 +808,19 @@ async function main() {
         } catch (error) {
           const kind = classifyQuoteError(error);
           poolProbeStats.probeErrors++;
-          if (!["rpc_transient", "rpc_rate_limited"].includes(kind) || endpoint === probeEndpointOrder[probeEndpointOrder.length - 1]) {
-            // An inconclusive preflight is not permission to fan out quote calls.
-            // Skip this venue/fee for this cycle; the next scan retries discovery.
-            break;
-          }
+          if (!["rpc_transient", "rpc_rate_limited"].includes(kind) ||
+              endpoint === probeEndpointOrder[probeEndpointOrder.length - 1]) break;
         }
       }
       if (authoritative && exists) {
         routeableVenueKeys.add(key);
         poolProbeStats.poolsFound++;
-        anyExists = true;
-      } else if (authoritative) {
-        poolProbeStats.tasksSkippedNoPool++;
+        return true;
       }
-    }
-    return anyExists;
+      if (authoritative) poolProbeStats.tasksSkippedNoPool++;
+      return false;
+    }));
+    return feeResults.some(Boolean);
   }
   for (const [midName, midToken] of tokenEntries) {
     if (midName === "WETH" || midToken.address.toLowerCase() === wethForProbe.address.toLowerCase()) continue;
