@@ -126,7 +126,8 @@ jobs:
           RUN_ONCE: "true"
           SLIPPAGE_BPS: "30"
           GAS_BUFFER_BPS: "20000"
-          SCAN_CONCURRENCY: "3"
+          SCAN_CONCURRENCY: "100"
+          RPC_REQUESTS_PER_SECOND: "8"
           DISCOVERY_CONCURRENCY: "3"
           DISCOVERED_TOKEN_BATCHES: "3"
         run: npm start
