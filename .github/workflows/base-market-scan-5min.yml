@@ -85,7 +85,7 @@ jobs:
     # Never execute live trading from pull_request events.
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - name: Checkout bot source
         uses: actions/checkout@v4
