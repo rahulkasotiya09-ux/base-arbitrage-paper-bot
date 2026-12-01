@@ -39,9 +39,9 @@ const quoteRpcUrls = [...new Set([rpc, ...fallbackRpcUrls, configuredRpc])];
 // but pace each provider independently. PublicNode gets a conservative default;
 // Alchemy gets a separately configurable rate so one provider's quota does not
 // unnecessarily throttle the others. All values can be overridden in workflow env.
-const DEFAULT_RPC_RATE = Number(process.env.RPC_REQUESTS_PER_SECOND ?? 8);
-const ALCHEMY_RPC_RATE = Number(process.env.ALCHEMY_RPC_REQUESTS_PER_SECOND ?? 12);
-const PUBLICNODE_RPC_RATE = Number(process.env.PUBLICNODE_RPC_REQUESTS_PER_SECOND ?? 6);
+const DEFAULT_RPC_RATE = Number(process.env.RPC_REQUESTS_PER_SECOND ?? 12);
+const ALCHEMY_RPC_RATE = Number(process.env.ALCHEMY_RPC_REQUESTS_PER_SECOND ?? 16);
+const PUBLICNODE_RPC_RATE = Number(process.env.PUBLICNODE_RPC_REQUESTS_PER_SECOND ?? 10);
 function rpcRateForUrl(url) {
   let host = "";
   try { host = new URL(url).hostname.toLowerCase(); } catch {}
@@ -800,8 +800,10 @@ async function main() {
                 : venue.type === "slipstream"
                   ? await factory.getPool(wethForProbe.address, token.address, Number(fee), { blockTag: block })
                   : await factory.getPair(wethForProbe.address, token.address, { blockTag: block });
-            exists = poolAddress !== ethers.ZeroAddress &&
-              (await quoteProviders[endpoint].getCode(poolAddress, block)) !== "0x";
+            // A nonzero factory result is sufficient for prefiltering. The actual
+            // venue quote below verifies pool state/liquidity; an extra eth_getCode
+            // per fee tier doubled probe traffic without improving route coverage.
+            exists = poolAddress !== ethers.ZeroAddress;
           }
           authoritative = true;
           break;
@@ -1078,9 +1080,15 @@ async function main() {
   // not estimated for this unsupported path shape.
   const threeHopDiscoveryCandidates = [];
   const threeHopStats = { routesTested: 0, quoteFailures: 0, grossPositiveAfterFlashPremium: 0 };
-  const triangleTokens = ["USDC", "USDbC", "cbETH", "AERO"]
-    .filter(name => allTokens[name] && name !== "WETH")
-    .map(name => [name, allTokens[name]]);
+  // Three-hop triangles are report-only and never executor candidates.
+  // Keep the full discovery implementation available on demand, but exclude
+  // this expensive diagnostic pass from the time-critical two-hop scan.
+  const enableThreeHopDiscovery = process.env.ENABLE_THREE_HOP_DISCOVERY === "true";
+  const triangleTokens = enableThreeHopDiscovery
+    ? ["USDC", "USDbC", "cbETH", "AERO"]
+        .filter(name => allTokens[name] && name !== "WETH")
+        .map(name => [name, allTokens[name]])
+    : [];
   // Include Slipstream in the report-only triangle pass. It remains
   // discovery-only here: the executor still accepts only its audited two-swap path.
   const triangleVenues = scanVenues.filter(v => ["v2", "v3", "aerodrome", "slipstream"].includes(v.type));
