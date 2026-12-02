@@ -866,6 +866,14 @@ async function main() {
                   ? await factory.getPool(wethForProbe.address, token.address, Number(fee), { blockTag: block })
                   : await factory.getPair(wethForProbe.address, token.address, { blockTag: block });
             exists = poolAddress !== ethers.ZeroAddress;
+            if (exists && venue.type === "slipstream") {
+              const [tokenA, tokenB] = wethForProbe.address.toLowerCase() < token.address.toLowerCase()
+                ? [wethForProbe.address, token.address] : [token.address, wethForProbe.address];
+              const cacheKey = `${endpoint}:${tokenA.toLowerCase()}:${tokenB.toLowerCase()}:${Number(fee)}:${block}`;
+              // Reuse the authoritative factory result in the quote path instead
+              // of repeating getPool for every candidate amount.
+              slipstreamPoolCache.set(cacheKey, Promise.resolve(poolAddress));
+            }
             // V3-family factories can retain pools with no initialized price or
             // active liquidity. Preflight those pools once before creating thousands
             // of amount/route quote tasks. If a fork's state ABI differs, keep the
