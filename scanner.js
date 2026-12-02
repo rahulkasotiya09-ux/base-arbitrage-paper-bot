@@ -165,16 +165,15 @@ const AERODROME_ROUTER_ABI = [
 const SLIPSTREAM_QUOTER_ABI = [
   "function quoteExactInputSingle((address tokenIn,address tokenOut,uint256 amountIn,int24 tickSpacing,uint160 sqrtPriceLimitX96) params) returns (uint256 amountOut,uint160 sqrtPriceX96After,uint32 initializedTicksCrossed,uint256 gasEstimate)"
 ];
-// Quoter calls must use a valid directional price boundary. Passing zero can
-// reach the pool swap with an invalid limit and revert with the V3 "SPL" error.
-const MIN_SQRT_RATIO_PLUS_ONE = 4295128740n;
-const MAX_SQRT_RATIO_MINUS_ONE = 1461446703485210103287273052203988822378723970341n;
-function quoteSqrtPriceLimit(tokenIn, tokenOut) {
-  return BigInt(tokenIn.address) < BigInt(tokenOut.address)
-    ? MIN_SQRT_RATIO_PLUS_ONE : MAX_SQRT_RATIO_MINUS_ONE;
-}
+// QuoterV2 and Slipstream quoters use zero as the canonical "no user limit"
+// value and apply the pool's directional min/max boundary internally. Supplying
+// a hand-computed extreme can hit SPL at edge ticks, so never impose one here.
 const SLIPSTREAM_FACTORY_ABI = [
   "function getPool(address tokenA,address tokenB,int24 tickSpacing) view returns (address)"
+];
+const CL_POOL_STATE_ABI = [
+  "function slot0() view returns (uint160 sqrtPriceX96,int24 tick,uint16 observationIndex,uint16 observationCardinality,uint16 observationCardinalityNext,uint8 feeProtocol,bool unlocked)",
+  "function liquidity() view returns (uint128)"
 ];
 const AAVE_PROVIDER_ABI = [
   "function getPool() view returns (address)",
@@ -481,13 +480,13 @@ async function quote(venue, tokenIn, tokenOut, amountIn, fee, blockTag) {
         slipstreamPoolPreflightStats.found++;
         const q = await contract.quoteExactInputSingle.staticCall({
           tokenIn: tokenIn.address, tokenOut: tokenOut.address, amountIn,
-          tickSpacing, sqrtPriceLimitX96: quoteSqrtPriceLimit(tokenIn, tokenOut)
+          tickSpacing, sqrtPriceLimitX96: 0n
         }, { blockTag });
         result = q.amountOut ?? q[0];
       } else {
         const q = await contract.quoteExactInputSingle.staticCall({
           tokenIn: tokenIn.address, tokenOut: tokenOut.address,
-          amountIn, fee, sqrtPriceLimitX96: quoteSqrtPriceLimit(tokenIn, tokenOut)
+          amountIn, fee, sqrtPriceLimitX96: 0n
         }, { blockTag });
         result = q.amountOut ?? q[0];
       }
@@ -866,10 +865,26 @@ async function main() {
                 : venue.type === "slipstream"
                   ? await factory.getPool(wethForProbe.address, token.address, Number(fee), { blockTag: block })
                   : await factory.getPair(wethForProbe.address, token.address, { blockTag: block });
-            // A nonzero factory result is sufficient for prefiltering. The actual
-            // venue quote below verifies pool state/liquidity; an extra eth_getCode
-            // per fee tier doubled probe traffic without improving route coverage.
             exists = poolAddress !== ethers.ZeroAddress;
+            // V3-family factories can retain pools with no initialized price or
+            // active liquidity. Preflight those pools once before creating thousands
+            // of amount/route quote tasks. If a fork's state ABI differs, keep the
+            // pool eligible and let the exact quoter decide (coverage is preserved).
+            if (exists && (venue.type === "v3" || venue.type === "slipstream")) {
+              try {
+                const clPool = new ethers.Contract(poolAddress, CL_POOL_STATE_ABI, quoteProviders[endpoint]);
+                const [slot0, activeLiquidity] = await Promise.all([
+                  clPool.slot0({ blockTag: block }),
+                  clPool.liquidity({ blockTag: block })
+                ]);
+                exists = (slot0.sqrtPriceX96 ?? slot0[0]) !== 0n && activeLiquidity > 0n;
+                if (!exists) poolProbeStats.inactiveConcentratedPools =
+                  (poolProbeStats.inactiveConcentratedPools ?? 0) + 1;
+              } catch (stateError) {
+                poolProbeStats.concentratedPoolStateUnknown =
+                  (poolProbeStats.concentratedPoolStateUnknown ?? 0) + 1;
+              }
+            }
           }
           authoritative = true;
           break;
