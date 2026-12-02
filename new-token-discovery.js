@@ -8,12 +8,12 @@ const fallbackRpcUrls = (process.env.RPC_FALLBACK_URLS ?? "https://base-rpc.publ
   .split(",").map(url => url.trim()).filter(Boolean);
 const rpcUrls = [...new Set([configuredRpc, ...fallbackRpcUrls])];
 const CHAIN_ID = 8453;
-const MAX_CANDIDATES = 300;
+const MAX_CANDIDATES = 450;
 // Serialize metadata RPC calls to avoid bursts against the Base RPC endpoint.
 const configuredDiscoveryConcurrency = Number(process.env.DISCOVERY_CONCURRENCY ?? 6);
 const DISCOVERY_CONCURRENCY = Number.isInteger(configuredDiscoveryConcurrency)
   ? Math.max(1, Math.min(6, configuredDiscoveryConcurrency)) : 6;
-const GECKO_NEW_POOL_PAGES = 10;
+const GECKO_NEW_POOL_PAGES = 15;
 const known = new Set([
   "0x4200000000000000000000000000000000000006",
   "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
