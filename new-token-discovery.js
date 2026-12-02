@@ -124,6 +124,10 @@ async function main() {
   }
 
   const candidateMap = new Map();
+  // Keep GeckoTerminal's own token metadata as a fallback. A token can have a
+  // real, liquid Base pool even when DexScreener's token-pairs endpoint has not
+  // indexed that pool yet; the scanner will independently verify WETH routes.
+  const geckoTokenMetadata = new Map();
   const diagnostics = {
     profilesReturned: 0,
     profileBaseCandidates: 0,
@@ -194,6 +198,22 @@ async function main() {
         const ageMs = Date.now() - createdAt;
         const liquidity = Number(attrs.reserve_in_usd ?? 0);
         const volume24h = Number(attrs.volume_usd?.h24 ?? 0);
+        const rememberGeckoToken = token => {
+          if (!token?.address || !ethers.isAddress(token.address) ||
+              !/^[A-Za-z0-9._-]{1,20}$/.test(String(token.symbol ?? "")) ||
+              !Number.isInteger(Number(token.decimals)) || Number(token.decimals) > 36) return;
+          const tokenKey = token.address.toLowerCase();
+          const prior = geckoTokenMetadata.get(tokenKey);
+          if (!prior || liquidity > prior.liquidityUsd) geckoTokenMetadata.set(tokenKey, {
+            symbol: String(token.symbol), decimals: Number(token.decimals),
+            liquidityUsd: liquidity, volume24hUsd: volume24h,
+            poolCreatedAt: attrs.pool_created_at ?? null,
+            poolAddress: attrs.address ?? null,
+            dexId: pool.relationships?.dex?.data?.id ?? "geckoterminal"
+          });
+        };
+        rememberGeckoToken(baseToken);
+        rememberGeckoToken(quoteToken);
 
         if (String(pool.id ?? "").toLowerCase().startsWith("base_")) diagnostics.geckoBasePools++;
         if (!(liquidity > 0)) continue;
@@ -246,36 +266,51 @@ async function main() {
         })
         .sort((a, b) => Number(b.liquidity?.usd ?? 0) - Number(a.liquidity?.usd ?? 0));
 
-      if (!eligible.length) {
+      const geckoFallback = geckoTokenMetadata.get(key);
+      if (!eligible.length && !geckoFallback) {
         noEligiblePair++;
         return null;
       }
 
-      const meta = await metadata(address);
-      if (meta.failureReason) {
+      let meta = eligible.length ? await metadata(address) : null;
+      if (meta?.failureReason && !geckoFallback) {
         metadataFailures++;
         metadataFailureReasons[meta.failureReason] = (metadataFailureReasons[meta.failureReason] ?? 0) + 1;
         return null;
       }
-      const pair = eligible[0];
+      if (!meta || meta.failureReason) {
+        if (meta?.failureReason) {
+          metadataFailures++;
+          metadataFailureReasons[meta.failureReason] = (metadataFailureReasons[meta.failureReason] ?? 0) + 1;
+        }
+        meta = { symbol: geckoFallback.symbol, decimals: geckoFallback.decimals };
+      }
+      const pair = eligible[0] ?? null;
+      const geckoCreatedAt = geckoFallback?.poolCreatedAt ? Date.parse(geckoFallback.poolCreatedAt) : NaN;
       return {
         symbol: meta.symbol,
         address,
         decimals: meta.decimals,
-        pairAddress: pair.pairAddress,
-        dexId: pair.dexId,
-        eligiblePoolCount: eligible.length,
-        eligiblePools: eligible.slice(0, 10).map(p => ({
+        pairAddress: pair?.pairAddress ?? geckoFallback?.poolAddress ?? null,
+        dexId: pair?.dexId ?? geckoFallback?.dexId ?? "geckoterminal",
+        eligiblePoolCount: eligible.length || (geckoFallback ? 1 : 0),
+        eligiblePools: eligible.length ? eligible.slice(0, 10).map(p => ({
           pairAddress: p.pairAddress, dexId: p.dexId,
           liquidityUsd: Number(p.liquidity?.usd ?? 0),
           volume24hUsd: Number(p.volume?.h24 ?? 0),
           pairCreatedAt: Number(p.pairCreatedAt ?? 0)
-        })),
-        liquidityUsd: Number(pair.liquidity.usd),
-        volume24hUsd: Number(pair.volume.h24),
-        poolAgeMinutes: Number.isFinite(Number(pair.pairCreatedAt)) && Number(pair.pairCreatedAt) > 0
-          ? Math.floor((Date.now() - Number(pair.pairCreatedAt)) / 60000) : null,
-        priceUsd: pair.priceUsd ?? null,
+        })) : (geckoFallback ? [{
+          pairAddress: geckoFallback.poolAddress, dexId: geckoFallback.dexId,
+          liquidityUsd: geckoFallback.liquidityUsd,
+          volume24hUsd: geckoFallback.volume24hUsd,
+          pairCreatedAt: geckoCreatedAt
+        }] : []),
+        liquidityUsd: pair ? Number(pair.liquidity.usd) : geckoFallback.liquidityUsd,
+        volume24hUsd: pair ? Number(pair.volume.h24 ?? 0) : geckoFallback.volume24hUsd,
+        poolAgeMinutes: pair && Number(pair.pairCreatedAt) > 0
+          ? Math.floor((Date.now() - Number(pair.pairCreatedAt)) / 60000)
+          : Number.isFinite(geckoCreatedAt) ? Math.floor((Date.now() - geckoCreatedAt) / 60000) : null,
+        priceUsd: pair?.priceUsd ?? null,
         discoverySources: [...candidate.sources],
         discoveryOnly: false,
         marketFiltersPassed: true
