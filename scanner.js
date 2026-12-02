@@ -309,7 +309,7 @@ const discoveredPath = new URL("./new-token-watchlist.json", import.meta.url);
 let discoveredTokens = {};
 try {
   const watchlist = JSON.parse(fs.readFileSync(discoveredPath, "utf8"));
-  for (const token of (watchlist.tokens ?? []).slice().sort((a, b) => Number(b.liquidityUsd ?? 0) - Number(a.liquidityUsd ?? 0)).slice(0, 90)) {
+  for (const token of (watchlist.tokens ?? []).slice().sort((a, b) => Number(b.liquidityUsd ?? 0) - Number(a.liquidityUsd ?? 0)).slice(0, 150)) {
     if (Number(token.liquidityUsd ?? 0) > 0 &&
         token?.symbol && token?.address && Number.isInteger(token.decimals) &&
         !Object.prototype.hasOwnProperty.call(cfg.tokens, token.symbol)) {
@@ -362,6 +362,7 @@ async function quote(venue, tokenIn, tokenOut, amountIn, fee, blockTag) {
   const venueStats = quoteVenueStats[venue.name];
   venueStats.calls++;
   let lastError;
+  let slipstreamPoolAddress = null;
   const now = Date.now();
   // Rank fallbacks by observed latency/reliability, but select the primary RPC
   // from a weighted schedule so every healthy configured endpoint receives
@@ -468,6 +469,7 @@ async function quote(venue, tokenIn, tokenOut, amountIn, fee, blockTag) {
         let poolAddress;
         try {
           poolAddress = await poolPromise;
+          slipstreamPoolAddress = poolAddress;
           slipstreamPoolPreflightStats.checked++;
         } catch (error) {
           slipstreamPoolPreflightStats.errors++;
@@ -507,7 +509,9 @@ async function quote(venue, tokenIn, tokenOut, amountIn, fee, blockTag) {
       endpointStats.totalLatencyMs += elapsed;
       endpointStats.maxLatencyMs = Math.max(endpointStats.maxLatencyMs, elapsed);
       lastError = error;
-      const kind = classifyQuoteError(error);
+      const baseKind = classifyQuoteError(error);
+      const kind = venue.type === "slipstream" && /unexpected error/i.test(String(error?.shortMessage ?? error?.reason ?? error?.message ?? error))
+        ? "slipstream_quoter_unexpected_error" : baseKind;
       endpointStats.failureKinds[kind] = (endpointStats.failureKinds[kind] ?? 0) + 1;
       const sampleCount = quoteFailureSampleCounts.get(venue.name) ?? 0;
       if (["v3", "v4", "slipstream"].includes(venue.type) && sampleCount < 16) {
@@ -515,7 +519,9 @@ async function quote(venue, tokenIn, tokenOut, amountIn, fee, blockTag) {
         const rawData = error?.data ?? error?.info?.error?.data ?? error?.error?.data ?? null;
         quoteFailureSamples.push({
           venue: venue.name, tokenIn: tokenIn.symbol ?? tokenIn.address,
-          tokenOut: tokenOut.symbol ?? tokenOut.address, fee: fee?.fee ?? fee,
+          tokenOut: tokenOut.symbol ?? tokenOut.address,
+          poolAddress: venue.type === "slipstream" ? slipstreamPoolAddress : null,
+          fee: fee?.fee ?? fee,
           tickSpacing: venue.type === "slipstream" ? Number(fee) : (fee?.tickSpacing ?? null),
           amountIn: amountIn.toString(), blockTag, provider: endpointStats.endpoint,
           kind, message: String(error?.shortMessage ?? error?.reason ?? error?.message ?? error).slice(0, 240),
@@ -1279,7 +1285,7 @@ async function main() {
   for (const r of rows.slice(0, 20)) console.log(r.base + " " + r.amountIn + " | " + r.buyVenue + " -> " + r.sellVenue + " | net=" + r.estimatedNetProfit);
   console.log("Scan diagnostics:", JSON.stringify({ ...stats, feeEstimateFailureKinds, feeEstimateFailureSamples,
     quoteFailureKinds, quoteVenueStats, quoteRetryStats, quoteEndpointStats,
-    v4PreflightStats, quoteFailureSamples, quoteRpcEndpoints: quoteProviders.length, rpcRatesPerSecondByEndpoint: quoteProviders.map((p, i) => ({ endpoint: quoteEndpointStats[i].endpoint, requestsPerSecond: p.requestsPerSecond })), rpcTransportStats: quoteProviders.map((p, i) => ({ endpoint: quoteEndpointStats[i].endpoint, requests: p.rpcRequestCount, rateLimitWaitMs: p.rateLimitWaitMs })) }));
+    v4PreflightStats, slipstreamPoolPreflightStats, quoteFailureSamples, quoteRpcEndpoints: quoteProviders.length, rpcRatesPerSecondByEndpoint: quoteProviders.map((p, i) => ({ endpoint: quoteEndpointStats[i].endpoint, requestsPerSecond: p.requestsPerSecond })), rpcTransportStats: quoteProviders.map((p, i) => ({ endpoint: quoteEndpointStats[i].endpoint, requests: p.rpcRequestCount, rateLimitWaitMs: p.rateLimitWaitMs })) }));
   if (!rows.length) console.log("No executor-compatible candidates passed Aave premium, estimated L2 + L1 fees, and minimum-profit filters.");
 }
 main().catch(e => { console.error(e); process.exitCode = 1; });
