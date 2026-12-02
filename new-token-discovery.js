@@ -40,6 +40,39 @@ async function getJson(url, headers = {}) {
   return response.json();
 }
 
+// GeckoTerminal's public API responds with 429 when pages are fetched in a
+// burst. Honour Retry-After (seconds or HTTP date), then use bounded exponential
+// backoff for rate limits and transient 5xx/network errors.
+const geckoRetryStats = { retries: 0, rateLimitRetries: 0, pagesFailed: 0 };
+async function getGeckoJson(url, headers = {}, maxAttempts = 5) {
+  let lastError;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    try {
+      const response = await fetch(url, { headers, signal: AbortSignal.timeout(12000) });
+      if (response.ok) return await response.json();
+      const error = new Error("HTTP " + response.status + " from " + url);
+      if (response.status !== 429 && response.status < 500) throw error;
+      lastError = error;
+      if (response.status === 429) geckoRetryStats.rateLimitRetries++;
+      if (attempt + 1 >= maxAttempts) break;
+      const retryAfter = response.headers.get("retry-after");
+      const retrySeconds = retryAfter && Number.isFinite(Number(retryAfter))
+        ? Number(retryAfter) * 1000
+        : retryAfter ? Math.max(0, Date.parse(retryAfter) - Date.now()) : 0;
+      const backoff = Math.min(15000, 1000 * (2 ** attempt));
+      await sleep(Math.max(backoff, retrySeconds) + 200);
+      geckoRetryStats.retries++;
+    } catch (error) {
+      lastError = error;
+      if (/HTTP \d+ from/.test(String(error.message)) ||
+          attempt + 1 >= maxAttempts) break;
+      await sleep(Math.min(15000, 1000 * (2 ** attempt)) + 200);
+      geckoRetryStats.retries++;
+    }
+  }
+  throw lastError ?? new Error("GeckoTerminal request failed");
+}
+
 async function metadata(address) {
   const first = providerCursor++ % providers.length;
   const order = Array.from({length: providers.length}, (_, i) => (first + i) % providers.length);
@@ -141,7 +174,9 @@ async function main() {
   for (let page = 1; page <= GECKO_NEW_POOL_PAGES; page++) {
     try {
       const url = "https://api.geckoterminal.com/api/v2/networks/base/new_pools?include=base_token%2Cquote_token%2Cdex&page=" + page;
-      const response = await getJson(url, geckoHeaders);
+      const response = await getGeckoJson(url, geckoHeaders);
+      // Keep page requests below the public API's burst threshold.
+      if (page < GECKO_NEW_POOL_PAGES) await sleep(1200);
       diagnostics.geckoPagesSucceeded++;
       const pools = Array.isArray(response.data) ? response.data : [];
       diagnostics.geckoPoolsReturned += pools.length;
@@ -170,9 +205,13 @@ async function main() {
         diagnostics.geckoTokenCandidates += candidateMap.size - before;
       }
     } catch (error) {
-      console.warn("GeckoTerminal Base new-pools page " + page + " unavailable: " + error.message);
+      geckoRetryStats.pagesFailed++;
+      console.warn("GeckoTerminal Base new-pools page " + page + " unavailable after retries: " + error.message);
     }
   }
+  diagnostics.geckoPageRetries = geckoRetryStats.retries;
+  diagnostics.geckoRateLimitRetries = geckoRetryStats.rateLimitRetries;
+  diagnostics.geckoPagesFailed = geckoRetryStats.pagesFailed;
 
   const candidates = [...candidateMap.values()].slice(0, MAX_CANDIDATES);
   let pairRequests = 0;
