@@ -135,7 +135,7 @@ jobs:
           ALCHEMY_RPC_REQUESTS_PER_SECOND: "18"
           PUBLICNODE_RPC_REQUESTS_PER_SECOND: "12"
           DISCOVERY_CONCURRENCY: "3"
-          DISCOVERED_TOKEN_BATCHES: "3"
+          DISCOVERED_TOKEN_BATCHES: "2"
           ENABLE_THREE_HOP_DISCOVERY: "false"
         run: npm start
 
