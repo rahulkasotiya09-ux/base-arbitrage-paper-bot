@@ -159,6 +159,12 @@ const quoteFailureSampleCounts = new Map();
 // This avoids asking every amount-size quote to rediscover a pool that does not exist.
 const slipstreamPoolCache = new Map();
 const slipstreamPoolPreflightStats = { checked: 0, found: 0, missing: 0, errors: 0 };
+// A deterministic quoter callback failure is tested at several distinct input
+// sizes, then cooled for this pool direction and block. This avoids spending the
+// remaining amount ladder on a direction that repeatedly returns malformed
+// callback data, while leaving the opposite direction and every other venue live.
+const slipstreamDirectionFailureCounts = new Map();
+const slipstreamDirectionCooldownSkips = { count: 0 };
 const AERODROME_ROUTER_ABI = [
   "function getAmountsOut(uint256 amountIn,tuple(address from,address to,bool stable,address factory)[] routes) view returns (uint256[] amounts)"
 ];
@@ -359,6 +365,13 @@ const quoteVenueStats = Object.fromEntries(cfg.venues.map(venue => [venue.name, 
 }]));
 
 async function quote(venue, tokenIn, tokenOut, amountIn, fee, blockTag) {
+  if (venue.type === "slipstream") {
+    const directionKey = `${blockTag}:${tokenIn.address.toLowerCase()}:${tokenOut.address.toLowerCase()}:${Number(fee)}`;
+    if ((slipstreamDirectionFailureCounts.get(directionKey) ?? 0) >= 3) {
+      slipstreamDirectionCooldownSkips.count++;
+      return null;
+    }
+  }
   const venueStats = quoteVenueStats[venue.name];
   venueStats.calls++;
   let lastError;
@@ -512,6 +525,10 @@ async function quote(venue, tokenIn, tokenOut, amountIn, fee, blockTag) {
       const baseKind = classifyQuoteError(error);
       const kind = venue.type === "slipstream" && /unexpected error/i.test(String(error?.shortMessage ?? error?.reason ?? error?.message ?? error))
         ? "slipstream_quoter_unexpected_error" : baseKind;
+      if (kind === "slipstream_quoter_unexpected_error") {
+        const directionKey = `${blockTag}:${tokenIn.address.toLowerCase()}:${tokenOut.address.toLowerCase()}:${Number(fee)}`;
+        slipstreamDirectionFailureCounts.set(directionKey, (slipstreamDirectionFailureCounts.get(directionKey) ?? 0) + 1);
+      }
       endpointStats.failureKinds[kind] = (endpointStats.failureKinds[kind] ?? 0) + 1;
       const sampleCount = quoteFailureSampleCounts.get(venue.name) ?? 0;
       if (["v3", "v4", "slipstream"].includes(venue.type) && sampleCount < 16) {
@@ -1265,7 +1282,7 @@ async function main() {
     gasLimitEstimate: cfg.gasLimitEstimate,
     stats: { ...stats, executionVenueStatus: Object.fromEntries(executionVenueStatus), feeEstimateFailureKinds, feeEstimateFailureSamples,
       quoteFailureKinds, quoteVenueStats, quoteRetryStats, quoteEndpointStats,
-      v4PreflightStats, slipstreamPoolPreflightStats, quoteFailureSamples, quoteRpcEndpoints: quoteProviders.length, rpcRatesPerSecondByEndpoint: quoteProviders.map((p, i) => ({ endpoint: quoteEndpointStats[i].endpoint, requestsPerSecond: p.requestsPerSecond })), rpcTransportStats: quoteProviders.map((p, i) => ({ endpoint: quoteEndpointStats[i].endpoint, requests: p.rpcRequestCount, rateLimitWaitMs: p.rateLimitWaitMs })) },
+      v4PreflightStats, slipstreamPoolPreflightStats, slipstreamDirectionCooldownSkips, quoteFailureSamples, quoteRpcEndpoints: quoteProviders.length, rpcRatesPerSecondByEndpoint: quoteProviders.map((p, i) => ({ endpoint: quoteEndpointStats[i].endpoint, requestsPerSecond: p.requestsPerSecond })), rpcTransportStats: quoteProviders.map((p, i) => ({ endpoint: quoteEndpointStats[i].endpoint, requests: p.rpcRequestCount, rateLimitWaitMs: p.rateLimitWaitMs })) },
     candidates: rows,
     discoveryOnlyCandidates: discoveryOnlyRows,
     threeHopDiscoveryCandidates,
