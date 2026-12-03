@@ -315,7 +315,7 @@ const discoveredPath = new URL("./new-token-watchlist.json", import.meta.url);
 let discoveredTokens = {};
 try {
   const watchlist = JSON.parse(fs.readFileSync(discoveredPath, "utf8"));
-  for (const token of (watchlist.tokens ?? []).slice().sort((a, b) => Number(b.liquidityUsd ?? 0) - Number(a.liquidityUsd ?? 0)).slice(0, 150)) {
+  for (const token of (watchlist.tokens ?? []).slice().sort((a, b) => Number(b.liquidityUsd ?? 0) - Number(a.liquidityUsd ?? 0)).slice(0, 225)) {
     if (Number(token.liquidityUsd ?? 0) > 0 &&
         token?.symbol && token?.address && Number.isInteger(token.decimals) &&
         !Object.prototype.hasOwnProperty.call(cfg.tokens, token.symbol)) {
@@ -356,7 +356,26 @@ const parse = (n, d) => ethers.parseUnits(String(n), d);
 // only four points can skip the profitable interval, so preserve all configured
 // sizes even when this adds quote work. No profit or execution filter is relaxed.
 function adaptiveAmountSamples(amounts) {
-  return [...new Set(amounts.map(String))].sort((a, b) => Number(a) - Number(b));
+  const sorted = [...new Set(amounts.map(String))]
+    .filter(value => Number.isFinite(Number(value)) && Number(value) > 0)
+    .sort((a, b) => Number(a) - Number(b));
+  // Add a geometric midpoint between every adjacent configured size. Price
+  // impact makes the best trade size non-linear: a profitable interval can sit
+  // between the old fixed samples. Geometric spacing is appropriate because
+  // the configured ladder spans orders of magnitude. Keep original samples
+  // unchanged and deduplicate the interpolated values.
+  const interpolated = [];
+  for (let i = 0; i + 1 < sorted.length; i++) {
+    const lower = Number(sorted[i]);
+    const upper = Number(sorted[i + 1]);
+    if (!(upper > lower) || upper / lower < 1.25) continue;
+    const midpoint = Math.sqrt(lower * upper);
+    if (Number.isFinite(midpoint) && midpoint > lower && midpoint < upper) {
+      interpolated.push(midpoint.toPrecision(12).replace(/\\.?0+$/, ""));
+    }
+  }
+  return [...new Set([...sorted, ...interpolated])]
+    .sort((a, b) => Number(a) - Number(b));
 }
 
 const quoteFailureKinds = Object.create(null);
