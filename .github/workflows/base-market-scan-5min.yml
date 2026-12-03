@@ -116,7 +116,7 @@ jobs:
       - name: Scan and guarded execution
         env:
           RPC_URL: https://base-rpc.publicnode.com
-          RPC_FALLBACK_URLS: https://base-rpc.publicnode.com
+          RPC_FALLBACK_URLS: https://base.drpc.org,https://api.zan.top/base-mainnet
           EXECUTOR_ADDRESS: ${{ vars.EXECUTOR_ADDRESS || '0x0918B32Cb90974E2fB52498b94d7Ce8bEB9C5215' }}
           EXECUTOR_CODE_HASH: ${{ vars.EXECUTOR_CODE_HASH || '0xec504e17932a7c3f149fc1abf80ccfc94e2aa89dbc7ea6bb4a68185231d9bc9b' }}
           WALLET_PRIVATE_KEY: ${{ secrets.WALLET_PRIVATE_KEY }}
@@ -131,7 +131,7 @@ jobs:
           GAS_BUFFER_BPS: "20000"
           SCAN_CONCURRENCY: "100"
           QUOTE_RPC_TIMEOUT_MS: "8000"
-          RPC_REQUESTS_PER_SECOND: "18"
+          RPC_REQUESTS_PER_SECOND: "10"
           ALCHEMY_RPC_REQUESTS_PER_SECOND: "18"
           PUBLICNODE_RPC_REQUESTS_PER_SECOND: "12"
           DISCOVERY_CONCURRENCY: "3"
