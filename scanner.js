@@ -371,7 +371,7 @@ function adaptiveAmountSamples(amounts) {
     if (!(upper > lower) || upper / lower < 1.25) continue;
     const midpoint = Math.sqrt(lower * upper);
     if (Number.isFinite(midpoint) && midpoint > lower && midpoint < upper) {
-      interpolated.push(midpoint.toPrecision(12).replace(/\\.?0+$/, ""));
+      interpolated.push(midpoint.toFixed(18).replace(/0+$/, "").replace(/\\.$/, ""));
     }
   }
   return [...new Set([...sorted, ...interpolated])]
