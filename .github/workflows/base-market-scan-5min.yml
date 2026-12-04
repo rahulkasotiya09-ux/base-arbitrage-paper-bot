@@ -39,9 +39,12 @@ on:
 permissions:
   contents: read
 
+# Scheduled and manual scans share one concurrency group. GitHub permits only
+# one running scan and one pending scan in this group; new triggers queue rather
+# than cancelling the active scan. Validation remains in its separate group.
 concurrency:
   group: base-arbitrage-${{ (github.event_name == 'push' || github.event_name == 'pull_request') && 'validation' || 'scan' }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   validate:
