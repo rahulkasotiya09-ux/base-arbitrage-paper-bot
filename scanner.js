@@ -374,8 +374,22 @@ function adaptiveAmountSamples(amounts) {
       interpolated.push(midpoint.toFixed(18).replace(/0+$/, "").replace(/\.$/, ""));
     }
   }
-  return [...new Set([...sorted, ...interpolated])]
+  const expanded = [...new Set([...sorted, ...interpolated])]
     .sort((a, b) => Number(a) - Number(b));
+  // Keep the full configured amount range and the live Aave maximum, but avoid
+  // multiplying every token/venue pair across 25+ near-duplicate sizes.
+  // Evenly sample the sorted (geometric) ladder so low, middle and high sizes
+  // remain represented. Set SCAN_AMOUNT_SAMPLE_LIMIT higher for deeper scans.
+  const requestedLimit = Number(process.env.SCAN_AMOUNT_SAMPLE_LIMIT ?? 8);
+  const sampleLimit = Number.isInteger(requestedLimit)
+    ? Math.max(4, Math.min(16, requestedLimit)) : 8;
+  if (expanded.length <= sampleLimit) return expanded;
+  const selected = new Set();
+  for (let i = 0; i < sampleLimit; i++) {
+    const index = Math.round(i * (expanded.length - 1) / (sampleLimit - 1));
+    selected.add(expanded[index]);
+  }
+  return [...selected].sort((a, b) => Number(a) - Number(b));
 }
 
 const quoteFailureKinds = Object.create(null);
