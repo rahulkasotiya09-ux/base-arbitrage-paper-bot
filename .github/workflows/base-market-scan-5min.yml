@@ -41,7 +41,7 @@ permissions:
 
 concurrency:
   group: base-arbitrage-${{ (github.event_name == 'push' || github.event_name == 'pull_request') && 'validation' || 'scan' }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   validate:
