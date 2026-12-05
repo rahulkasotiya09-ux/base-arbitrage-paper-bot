@@ -683,9 +683,14 @@ function cachedQuote(venue, tokenIn, tokenOut, amountIn, fee, blockTag) {
 // dRPC free tier rejects JSON-RPC batches above three requests. Disable
 // batching entirely: ethers may coalesce concurrent calls into larger batches.
 // Keep quote workers bounded to avoid exceeding the endpoint's request-rate limit.
-const configuredConcurrency = Number(process.env.SCAN_CONCURRENCY ?? 6);
+const configuredConcurrency = Number(process.env.SCAN_CONCURRENCY ?? 16);
 const SCAN_CONCURRENCY = Number.isInteger(configuredConcurrency)
-  ? Math.max(1, Math.min(100, configuredConcurrency)) : 6;
+  ? Math.max(1, Math.min(100, configuredConcurrency)) : 16;
+// Pool discovery has a separate, lower fan-out because each token/venue probe
+// expands into multiple fee-tier factory/state reads.
+const configuredPoolProbeConcurrency = Number(process.env.POOL_PROBE_CONCURRENCY ?? 4);
+const POOL_PROBE_CONCURRENCY = Number.isInteger(configuredPoolProbeConcurrency)
+  ? Math.max(1, Math.min(16, configuredPoolProbeConcurrency)) : 4;
 async function runBounded(items, concurrency, worker) {
   let next = 0;
   await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, async () => {
@@ -839,7 +844,7 @@ async function main() {
     rejectedBeforeGas: 0, rejectedAfterGas: 0, profitableIndicative: 0,
     grossPositiveTwoHop: 0, grossPositiveUnsupportedTwoHop: 0, grossPositiveThreeHop: 0,
     compatibilityRejectionReasons, compatibilityRejectionSamples,
-    scanConcurrency: SCAN_CONCURRENCY
+    scanConcurrency: SCAN_CONCURRENCY, poolProbeConcurrency: POOL_PROBE_CONCURRENCY
   };
   function recordCompatibilityRejection(row, reasons) {
     stats.grossPositiveUnsupportedTwoHop++;
@@ -972,8 +977,15 @@ async function main() {
         poolProbeStats.poolsFound++;
         return true;
       }
-      if (authoritative) poolProbeStats.tasksSkippedNoPool++;
-      return false;
+      if (authoritative) {
+        poolProbeStats.tasksSkippedNoPool++;
+        return false;
+      }
+      // A failed RPC probe is not proof that a pool is absent. Preserve venue
+      // coverage and let the exact quoter make the authoritative decision.
+      poolProbeStats.probeErrorsAllowedToQuote++;
+      routeableVenueKeys.add(key);
+      return true;
     }));
     return feeResults.some(Boolean);
   }
@@ -991,7 +1003,7 @@ async function main() {
   }
   poolProbeStats.pairsChecked = poolProbeTasks.length;
   const poolProbeStartedAt = Date.now();
-  await runBounded(poolProbeTasks, SCAN_CONCURRENCY, async task => {
+  await runBounded(poolProbeTasks, POOL_PROBE_CONCURRENCY, async task => {
     await hasConfiguredPool(task.venue, task.midToken);
   });
   poolProbeStats.durationMs = Date.now() - poolProbeStartedAt;
