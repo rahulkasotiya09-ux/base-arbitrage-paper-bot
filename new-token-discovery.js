@@ -205,7 +205,7 @@ async function main() {
       const url = "https://api.geckoterminal.com/api/v2/networks/base/new_pools?include=base_token%2Cquote_token%2Cdex&page=" + page;
       const response = await getGeckoJson(url, geckoHeaders);
       // Keep page requests below the public API's burst threshold.
-      if (page < GECKO_NEW_POOL_PAGES) await sleep(1200);
+      if (page < GECKO_NEW_POOL_PAGES) await sleep(2200);
       diagnostics.geckoPagesSucceeded++;
       const pools = Array.isArray(response.data) ? response.data : [];
       diagnostics.geckoPoolsReturned += pools.length;
@@ -252,6 +252,13 @@ async function main() {
     } catch (error) {
       geckoRetryStats.pagesFailed++;
       console.warn("GeckoTerminal Base new-pools page " + page + " unavailable after retries: " + error.message);
+      // GeckoTerminal may deny pages beyond the public pagination window (401).
+      // Stop this feed on authorization failure; later pages will fail identically.
+      // Other discovery feeds and all already collected Gecko pages remain intact.
+      if (/HTTP 401 from https:\/\/api\.geckoterminal\.com/i.test(String(error.message))) {
+        diagnostics.geckoPaginationStoppedAt = page;
+        break;
+      }
     }
   }
   diagnostics.geckoPageRetries = geckoRetryStats.retries;
