@@ -13,9 +13,13 @@ if (live && !liveConfirmed) throw new Error("Live mode requires explicit CONFIRM
 if (live && !hasExecutor) throw new Error("LIVE_TRADING is enabled but executor address, code hash, RPC URL, or wallet key is missing; refusing scan-only fallback.");
 
 function run(script, label, args = []) {
+  const startedAt = Date.now();
+  console.log(`[FlashArb] ${label} started.`);
   const result = spawnSync(process.execPath, [script, ...args], { stdio: "inherit", env: process.env });
+  const durationMs = Date.now() - startedAt;
+  console.log(`[FlashArb] ${label} finished in ${durationMs} ms (exit ${result.status ?? "unknown"}).`);
   if (result.error) throw result.error;
-  if (result.status !== 0) throw new Error(`${label} exited with status ${result.status}`);
+  if (result.status !== 0) throw new Error(`${label} exited with status ${result.status} after ${durationMs} ms`);
 }
 
 async function cycle() {
