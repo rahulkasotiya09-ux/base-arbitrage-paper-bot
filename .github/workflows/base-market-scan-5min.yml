@@ -49,7 +49,7 @@ concurrency:
 jobs:
   validate:
     # Validate code for pushes/PRs and also before every scheduled or manual scan.
-    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    if: github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -87,8 +87,9 @@ jobs:
         run: forge test --threads 1 --fork-url "$BASE_RPC_URL" -vvv
 
   scan-and-execute:
-    # Run scanning for every supported trigger. Pull requests run in dry-run mode below.
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    # Never scan or execute unless the validation gate completed successfully.
+    needs: validate
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.validate.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -132,7 +133,7 @@ jobs:
           RUN_ONCE: "true"
           SLIPPAGE_BPS: "30"
           GAS_BUFFER_BPS: "20000"
-          SCAN_CONCURRENCY: "100"
+          SCAN_CONCURRENCY: "24"
           QUOTE_RPC_TIMEOUT_MS: "8000"
           # Quote traffic is distributed across independent endpoints; each provider
           # has its own limiter and unhealthy endpoints can be bypassed.
