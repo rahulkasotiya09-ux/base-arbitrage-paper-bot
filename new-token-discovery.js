@@ -51,10 +51,51 @@ function isRetryableRpcError(error) {
   return /429|rate.?limit|too many requests|timeout|timed out|econnreset|econnrefused|network error|socket|502|503|504|server error/.test(message);
 }
 
-async function getJson(url, headers = {}) {
-  const response = await fetch(url, { headers, signal: AbortSignal.timeout(12000) });
-  if (!response.ok) throw new Error("HTTP " + response.status + " from " + url);
-  return response.json();
+// DexScreener's shared public API quota applies across feeds and token-pair
+// lookups. Pace every request globally and retry 429/5xx responses instead of
+// silently dropping candidates when parallel workers hit the same rate window.
+const DEX_REQUESTS_PER_SECOND = Number(process.env.DEXSCREENER_REQUESTS_PER_SECOND ?? 4);
+const DEX_REQUEST_INTERVAL_MS = 1000 / (Number.isFinite(DEX_REQUESTS_PER_SECOND)
+  ? Math.max(1, Math.min(8, DEX_REQUESTS_PER_SECOND)) : 4);
+let nextDexRequestAt = 0;
+let dexRequestQueue = Promise.resolve();
+async function waitForDexRequestSlot() {
+  let release;
+  const turn = new Promise(resolve => { release = resolve; });
+  const previous = dexRequestQueue;
+  dexRequestQueue = turn;
+  await previous;
+  const now = Date.now();
+  const delay = Math.max(0, nextDexRequestAt - now);
+  nextDexRequestAt = Math.max(now, nextDexRequestAt) + DEX_REQUEST_INTERVAL_MS;
+  release();
+  if (delay > 0) await sleep(delay);
+}
+async function getJson(url, headers = {}, maxAttempts = 4) {
+  let lastError;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    try {
+      if (/api\\.dexscreener\\.com/i.test(url)) await waitForDexRequestSlot();
+      const response = await fetch(url, { headers, signal: AbortSignal.timeout(12000) });
+      if (response.ok) return await response.json();
+      lastError = new Error("HTTP " + response.status + " from " + url);
+      if (response.status !== 429 && response.status < 500) throw lastError;
+      const retryAfter = response.headers.get("retry-after");
+      const retryMs = retryAfter && Number.isFinite(Number(retryAfter))
+        ? Number(retryAfter) * 1000
+        : retryAfter ? Math.max(0, Date.parse(retryAfter) - Date.now()) : 0;
+      const backoff = Math.min(12000, 1000 * (2 ** attempt));
+      const delay = Math.max(backoff, retryMs);
+      nextDexRequestAt = Math.max(nextDexRequestAt, Date.now() + delay);
+      if (attempt + 1 < maxAttempts) await sleep(delay + 150);
+    } catch (error) {
+      lastError = error;
+      if (/HTTP \\d+ from/.test(String(error.message)) ||
+          attempt + 1 >= maxAttempts) break;
+      await sleep(Math.min(12000, 750 * (2 ** attempt)) + 150);
+    }
+  }
+  throw lastError ?? new Error("DexScreener request failed");
 }
 
 // GeckoTerminal's public API responds with 429 when pages are fetched in a
@@ -393,6 +434,7 @@ async function main() {
     maxCandidates: MAX_CANDIDATES,
     httpDiscoveryConcurrency: HTTP_DISCOVERY_CONCURRENCY,
     rpcDiscoveryConcurrency: RPC_DISCOVERY_CONCURRENCY,
+    dexScreenerRequestsPerSecond: Math.min(8, Math.max(1, DEX_REQUESTS_PER_SECOND)),
     discoveryDurationMs: Date.now() - discoveryStartedAt,
     pairRequests,
     pairRequestErrors,
