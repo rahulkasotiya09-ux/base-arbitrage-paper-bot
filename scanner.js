@@ -858,10 +858,11 @@ async function main() {
   const wethForProbe = cfg.tokens.WETH;
   const factoryCache = new Map();
   const v4PoolProbeCache = new Map();
+  const poolProbeResultCache = new Map();
   // Distribute independent factory/state reads across the configured RPC endpoints.
   // This keeps the dRPC endpoint from receiving every pool-preflight request.
   let poolProbeEndpointCursor = 0;
-  async function hasConfiguredPool(venue, token) {
+  async function hasConfiguredPoolUncached(venue, token) {
     // Probe all configured fee tiers concurrently. The previous serial loop
     // made every token wait through every fee tier before another token's work
     // could advance. Per-endpoint RPC pacing still protects each provider.
@@ -894,11 +895,18 @@ async function main() {
               ["address", "address", "uint24", "int24", "address"],
               [currency0, currency1, fee.fee, fee.tickSpacing, ethers.ZeroAddress]
             ));
-            const stateView = quoteContracts[endpoint].get(`${venue.name}:stateView`);
-            const [slot0, liquidity] = await Promise.all([
-              stateView.getSlot0(poolId, { blockTag: block }),
-              stateView.getLiquidity(poolId, { blockTag: block })
-            ]);
+            const stateKey = `${endpoint}:${poolId}:${block}`;
+            let statePromise = v4PoolProbeCache.get(stateKey);
+            if (!statePromise) {
+              const stateView = quoteContracts[endpoint].get(`${venue.name}:stateView`);
+              statePromise = Promise.all([
+                stateView.getSlot0(poolId, { blockTag: block }),
+                stateView.getLiquidity(poolId, { blockTag: block })
+              ]).then(([slot0, liquidity]) => ({ slot0, liquidity }));
+              v4PoolProbeCache.set(stateKey, statePromise);
+              statePromise.catch(() => v4PoolProbeCache.delete(stateKey));
+            }
+            const { slot0, liquidity } = await statePromise;
             exists = slot0.sqrtPriceX96 !== 0n && liquidity > 0n;
           } else {
             const cacheKey = `${endpoint}:${venue.factory.toLowerCase()}`;
@@ -968,6 +976,14 @@ async function main() {
       return false;
     }));
     return feeResults.some(Boolean);
+  }
+  async function hasConfiguredPool(venue, token) {
+    const cacheKey = [venue.name, token.address.toLowerCase(), block].join(":");
+    if (poolProbeResultCache.has(cacheKey)) return poolProbeResultCache.get(cacheKey);
+    const pending = hasConfiguredPoolUncached(venue, token);
+    poolProbeResultCache.set(cacheKey, pending);
+    pending.catch(() => poolProbeResultCache.delete(cacheKey));
+    return pending;
   }
   for (const [midName, midToken] of tokenEntries) {
     if (midName === "WETH" || midToken.address.toLowerCase() === wethForProbe.address.toLowerCase()) continue;
