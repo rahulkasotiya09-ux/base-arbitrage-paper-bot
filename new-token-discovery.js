@@ -9,10 +9,27 @@ const fallbackRpcUrls = (process.env.RPC_FALLBACK_URLS ?? "https://base-rpc.publ
 const rpcUrls = [...new Set([configuredRpc, ...fallbackRpcUrls])];
 const CHAIN_ID = 8453;
 const MAX_CANDIDATES = 450;
-// Serialize metadata RPC calls to avoid bursts against the Base RPC endpoint.
-const configuredDiscoveryConcurrency = Number(process.env.DISCOVERY_CONCURRENCY ?? 6);
-const DISCOVERY_CONCURRENCY = Number.isInteger(configuredDiscoveryConcurrency)
-  ? Math.max(1, Math.min(6, configuredDiscoveryConcurrency)) : 6;
+// HTTP indexer fan-out and on-chain metadata RPCs have independent limits.
+const configuredHttpConcurrency = Number(process.env.HTTP_DISCOVERY_CONCURRENCY ?? process.env.DISCOVERY_CONCURRENCY ?? 12);
+const HTTP_DISCOVERY_CONCURRENCY = Number.isInteger(configuredHttpConcurrency)
+  ? Math.max(1, Math.min(24, configuredHttpConcurrency)) : 12;
+const configuredRpcConcurrency = Number(process.env.RPC_DISCOVERY_CONCURRENCY ?? 3);
+const RPC_DISCOVERY_CONCURRENCY = Number.isInteger(configuredRpcConcurrency)
+  ? Math.max(1, Math.min(8, configuredRpcConcurrency)) : 3;
+let activeMetadataCalls = 0;
+const metadataWaiters = [];
+const metadataCache = new Map();
+async function withMetadataRpcSlot(fn) {
+  if (activeMetadataCalls >= RPC_DISCOVERY_CONCURRENCY) {
+    await new Promise(resolve => metadataWaiters.push(resolve));
+  }
+  activeMetadataCalls++;
+  try { return await fn(); }
+  finally {
+    activeMetadataCalls--;
+    metadataWaiters.shift()?.();
+  }
+}
 const GECKO_NEW_POOL_PAGES = 15;
 const known = new Set([
   "0x4200000000000000000000000000000000000006",
@@ -74,6 +91,9 @@ async function getGeckoJson(url, headers = {}, maxAttempts = 5) {
 }
 
 async function metadata(address) {
+  const key = address.toLowerCase();
+  if (metadataCache.has(key)) return metadataCache.get(key);
+  const pending = withMetadataRpcSlot(async () => {
   const first = providerCursor++ % providers.length;
   const order = Array.from({length: providers.length}, (_, i) => (first + i) % providers.length);
   let lastError;
@@ -97,6 +117,10 @@ async function metadata(address) {
   }
   return { failureReason: isRetryableRpcError(lastError)
     ? "rpc_or_provider_error" : "metadata_call_reverted_or_malformed" };
+  });
+  metadataCache.set(key, pending);
+  pending.catch(() => metadataCache.delete(key));
+  return pending;
 }
 
 function addCandidate(map, address, source) {
@@ -109,6 +133,7 @@ function addCandidate(map, address, source) {
 }
 
 async function main() {
+  const discoveryStartedAt = Date.now();
   let network;
   let networkError;
   for (const activeProvider of providers) {
@@ -332,7 +357,7 @@ async function main() {
     }
   }
 
-  await Promise.all(Array.from({ length: DISCOVERY_CONCURRENCY }, () => worker()));
+  await Promise.all(Array.from({ length: HTTP_DISCOVERY_CONCURRENCY }, () => worker()));
   const unique = new Map(found.map(token => [token.address.toLowerCase(), token]));
   const tokens = [...unique.values()].sort((a, b) => b.liquidityUsd - a.liquidityUsd);
 
@@ -359,6 +384,9 @@ async function main() {
     ...diagnostics,
     uniqueCandidates: candidates.length,
     maxCandidates: MAX_CANDIDATES,
+    httpDiscoveryConcurrency: HTTP_DISCOVERY_CONCURRENCY,
+    rpcDiscoveryConcurrency: RPC_DISCOVERY_CONCURRENCY,
+    discoveryDurationMs: Date.now() - discoveryStartedAt,
     pairRequests,
     pairRequestErrors,
     pairsReturned,
