@@ -75,7 +75,7 @@ async function getJson(url, headers = {}, maxAttempts = 4) {
   let lastError;
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     try {
-      if (/api\\.dexscreener\\.com/i.test(url)) await waitForDexRequestSlot();
+      if (/api\.dexscreener\.com/i.test(url)) await waitForDexRequestSlot();
       const response = await fetch(url, { headers, signal: AbortSignal.timeout(12000) });
       if (response.ok) return await response.json();
       lastError = new Error("HTTP " + response.status + " from " + url);
@@ -90,7 +90,7 @@ async function getJson(url, headers = {}, maxAttempts = 4) {
       if (attempt + 1 < maxAttempts) await sleep(delay + 150);
     } catch (error) {
       lastError = error;
-      if (/HTTP \\d+ from/.test(String(error.message)) ||
+      if (/HTTP \d+ from/.test(String(error.message)) ||
           attempt + 1 >= maxAttempts) break;
       await sleep(Math.min(12000, 750 * (2 ** attempt)) + 150);
     }
