@@ -408,20 +408,10 @@ function adaptiveAmountSamples(amounts) {
   }
   const expanded = [...new Set([...sorted, ...interpolated])]
     .sort((a, b) => Number(a) - Number(b));
-  // Keep the full configured amount range and the live Aave maximum, but avoid
-  // multiplying every token/venue pair across 25+ near-duplicate sizes.
-  // Evenly sample the sorted (geometric) ladder so low, middle and high sizes
-  // remain represented. Set SCAN_AMOUNT_SAMPLE_LIMIT higher for deeper scans.
-  const requestedLimit = Number(process.env.SCAN_AMOUNT_SAMPLE_LIMIT ?? 8);
-  const sampleLimit = Number.isInteger(requestedLimit)
-    ? Math.max(4, Math.min(16, requestedLimit)) : 8;
-  if (expanded.length <= sampleLimit) return expanded;
-  const selected = new Set();
-  for (let i = 0; i < sampleLimit; i++) {
-    const index = Math.round(i * (expanded.length - 1) / (sampleLimit - 1));
-    selected.add(expanded[index]);
-  }
-  return [...selected].sort((a, b) => Number(a) - Number(b));
+  // Never discard configured or interpolated trade sizes. A profitable interval
+  // can exist between samples, so every size is quoted rather than selected by
+  // a fixed sample cap. The Aave maximum is also retained as a liquidity boundary.
+  return expanded;
 }
 
 const quoteFailureKinds = Object.create(null);
@@ -876,7 +866,8 @@ async function main() {
     rejectedBeforeGas: 0, rejectedAfterGas: 0, profitableIndicative: 0,
     grossPositiveTwoHop: 0, grossPositiveUnsupportedTwoHop: 0, grossPositiveThreeHop: 0,
     compatibilityRejectionReasons, compatibilityRejectionSamples,
-    scanConcurrency: SCAN_CONCURRENCY, poolProbeConcurrency: POOL_PROBE_CONCURRENCY
+    scanConcurrency: SCAN_CONCURRENCY, poolProbeConcurrency: POOL_PROBE_CONCURRENCY,
+    fullSizeQuoteTasks: 0, fullSizeAmountSamples: [], bestGrossSpreadSamples: []
   };
   function recordCompatibilityRejection(row, reasons) {
     stats.grossPositiveUnsupportedTwoHop++;
@@ -1080,54 +1071,21 @@ async function main() {
   const routeQuoteStartedAt = Date.now();
   let lastQuoteProgressAt = routeQuoteStartedAt;
   let lastQuoteProgressCount = 0;
-  // Screen each venue-direction pair once at the smallest configured WETH size.
-  // A route with no positive gross spread at a small size cannot become an
-  // arbitrage merely by increasing size; price impact generally worsens with size.
-  // Only routes with a positive pre-premium spread receive the full amount ladder.
-  const routePreflightCache = new Map();
-  stats.prefilterRoutesChecked = 0;
-  stats.prefilterRoutesPositive = 0;
-  stats.prefilterRoutesNoGrossSpread = 0;
-  stats.prefilterQuoteFailures = 0;
-  stats.prefilterTasksSkipped = 0;
+  // Every pool-qualified route is fully quoted at every configured/interpolated
+  // amount. Do not use a small-size prefilter: AMM price curves, fee tiers,
+  // rounding and tick crossings can make profitability size-dependent.
+  stats.fullSizeQuoteTasks = tasks.length;
+  stats.fullSizeAmountSamples = [...new Set(tasks.map(task => task.amountText))];
+  stats.bestGrossSpreadSamples = [];
   console.log("Route-quote stage started: " + JSON.stringify({
-    tasks: tasks.length, workers: SCAN_CONCURRENCY,
+    tasks: tasks.length, amountSamples: stats.fullSizeAmountSamples.length,
+    workers: SCAN_CONCURRENCY,
     providerRates: quoteProviders.map((p, i) => ({
       endpoint: quoteEndpointStats[i].endpoint, requestsPerSecond: p.requestsPerSecond
     }))
   }));
   await runBounded(tasks, SCAN_CONCURRENCY, async task => {
     const { amounts, baseToken, midName, midToken, amountText, amountIn, buy, sell, buyFee, sellFee } = task;
-    const preflightKey = [
-      baseToken.address.toLowerCase(), midToken.address.toLowerCase(),
-      buy.name, feeKey(buyFee), sell.name, feeKey(sellFee), block
-    ].join(":");
-    let preflight = routePreflightCache.get(preflightKey);
-    if (!preflight) {
-      preflight = (async () => {
-        stats.prefilterRoutesChecked++;
-        const probeMid = await cachedQuote(buy, baseToken, midToken, task.preflightAmountIn, buyFee, block);
-        if (probeMid === null || probeMid === 0n) {
-          stats.prefilterQuoteFailures++;
-          return false;
-        }
-        const probeBase = await cachedQuote(sell, midToken, baseToken, probeMid, sellFee, block);
-        if (probeBase === null || probeBase === 0n) {
-          stats.prefilterQuoteFailures++;
-          return false;
-        }
-        const positive = probeBase > task.preflightAmountIn;
-        if (positive) stats.prefilterRoutesPositive++;
-        else stats.prefilterRoutesNoGrossSpread++;
-        return positive;
-      })();
-      routePreflightCache.set(preflightKey, preflight);
-      preflight.catch(() => routePreflightCache.delete(preflightKey));
-    }
-    if (!(await preflight)) {
-      stats.prefilterTasksSkipped++;
-      return;
-    }
     stats.routeQuotesAttempted++;
     if (stats.routeQuotesAttempted - lastQuoteProgressCount >= 500 ||
         Date.now() - lastQuoteProgressAt >= 30000) {
@@ -1151,8 +1109,25 @@ async function main() {
     if (baseOut === null) { stats.quoteFailures++; return; }
     const premium = amountIn * premiumBps / 10000n;
     const amountOwed = amountIn + premium;
+    const gross = baseOut - amountOwed;
+    const spreadSample = {
+      route: ["WETH", midName, "WETH"],
+      amountIn: amountText,
+      buyVenue: buy.name, buyFee: feeKey(buyFee),
+      sellVenue: sell.name, sellFee: feeKey(sellFee),
+      intermediateOut: midOut.toString(),
+      finalWethOut: baseOut.toString(),
+      flashPremium: premium.toString(),
+      grossAfterFlashPremiumWei: gross.toString()
+    };
+    stats.bestGrossSpreadSamples.push(spreadSample);
+    stats.bestGrossSpreadSamples.sort((a, b) => {
+      const av = BigInt(a.grossAfterFlashPremiumWei);
+      const bv = BigInt(b.grossAfterFlashPremiumWei);
+      return av === bv ? 0 : av > bv ? -1 : 1;
+    });
+    if (stats.bestGrossSpreadSamples.length > 20) stats.bestGrossSpreadSamples.length = 20;
     if (baseOut <= amountOwed) { stats.rejectedBeforeGas++; return; }
-    let gross = baseOut - amountOwed;
     // Avoid sending obviously sub-minimum gross routes into executor fee estimation.
     // This is only an early rejection; the executor still independently re-quotes
     // and enforces the full on-chain gas-reserve + minimum-profit condition.
