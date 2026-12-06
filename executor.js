@@ -234,12 +234,15 @@ async function main() {
   let mid = cfg.tokens[c.intermediate];
   let discoveredToken = null;
   if (!mid && c.intermediateAddress && Number.isInteger(c.intermediateDecimals)) {
-    const match = (watchlist.tokens ?? []).find(t => t.symbol === c.intermediate &&
-      ethers.isAddress(t.address) && t.address.toLowerCase() === String(c.intermediateAddress).toLowerCase() &&
+    // Resolve by exact contract address, not ticker: discovered assets can
+    // legitimately share a symbol, and the scanner preserves each address.
+    const match = (watchlist.tokens ?? []).find(t =>
+      ethers.isAddress(t.address) &&
+      t.address.toLowerCase() === String(c.intermediateAddress).toLowerCase() &&
       Number(t.decimals) === c.intermediateDecimals);
     if (match) {
       discoveredToken = match;
-      mid = { address: match.address, decimals: match.decimals, discoveryOnly: false };
+      mid = { address: match.address, decimals: match.decimals, discoveryOnly: false, symbol: match.symbol };
     }
   }
   if (!mid) throw new Error("Unknown or unverified intermediate token; refusing execution");
