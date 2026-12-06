@@ -30,7 +30,9 @@ async function withMetadataRpcSlot(fn) {
     metadataWaiters.shift()?.();
   }
 }
-const GECKO_NEW_POOL_PAGES = 15;
+// The public Base new-pools endpoint exposes ten usable pages; page 11 returns
+// HTTP 401. Stop at the known public boundary instead of making a doomed request.
+const GECKO_NEW_POOL_PAGES = 10;
 const known = new Set([
   "0x4200000000000000000000000000000000000006",
   "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
@@ -165,7 +167,7 @@ async function metadata(address) {
 }
 
 function addCandidate(map, address, source) {
-  if (!ethers.isAddress(address)) return;
+  if (!ethers.isAddress(address) || address.toLowerCase() === ethers.ZeroAddress.toLowerCase()) return;
   const normalized = ethers.getAddress(address);
   const key = normalized.toLowerCase();
   if (known.has(key)) return;
@@ -266,6 +268,7 @@ async function main() {
         const volume24h = Number(attrs.volume_usd?.h24 ?? 0);
         const rememberGeckoToken = token => {
           if (!token?.address || !ethers.isAddress(token.address) ||
+              token.address.toLowerCase() === ethers.ZeroAddress.toLowerCase() ||
               !/^[A-Za-z0-9._-]{1,20}$/.test(String(token.symbol ?? "")) ||
               !Number.isInteger(Number(token.decimals)) || Number(token.decimals) > 36) return;
           const tokenKey = token.address.toLowerCase();
@@ -309,6 +312,7 @@ async function main() {
   const candidates = [...candidateMap.values()].slice(0, MAX_CANDIDATES);
   let pairRequests = 0;
   let pairRequestErrors = 0;
+  let pairLookupsSkippedGeckoFallback = 0;
   let pairsReturned = 0;
   let noEligiblePair = 0;
   let metadataFailures = 0;
@@ -320,10 +324,21 @@ async function main() {
     const key = address.toLowerCase();
 
     try {
-      pairRequests++;
-      const pairs = await getJson("https://api.dexscreener.com/token-pairs/v1/base/" + address);
-      const pairList = Array.isArray(pairs) ? pairs : [];
-      pairsReturned += pairList.length;
+      // GeckoTerminal already supplied the token's address, symbol, decimals,
+      // pool liquidity and pool identity. A second DexScreener lookup for the
+      // same token adds no scanner eligibility: exact Base WETH pools and
+      // buy/sell quotes are checked independently by scanner.js. Keep the
+      // DexScreener pair lookup for feed-only candidates without Gecko metadata.
+      const geckoFallback = geckoTokenMetadata.get(key);
+      let pairList = [];
+      if (geckoFallback) {
+        pairLookupsSkippedGeckoFallback++;
+      } else {
+        pairRequests++;
+        const pairs = await getJson("https://api.dexscreener.com/token-pairs/v1/base/" + address);
+        pairList = Array.isArray(pairs) ? pairs : [];
+        pairsReturned += pairList.length;
+      }
       const eligible = pairList
         .filter(pair => {
           const baseAddress = String(pair.baseToken?.address ?? "").toLowerCase();
@@ -339,7 +354,6 @@ async function main() {
         })
         .sort((a, b) => Number(b.liquidity?.usd ?? 0) - Number(a.liquidity?.usd ?? 0));
 
-      const geckoFallback = geckoTokenMetadata.get(key);
       if (!eligible.length && !geckoFallback) {
         noEligiblePair++;
         return null;
@@ -438,6 +452,7 @@ async function main() {
     discoveryDurationMs: Date.now() - discoveryStartedAt,
     pairRequests,
     pairRequestErrors,
+    pairLookupsSkippedGeckoFallback,
     pairsReturned,
     noEligiblePair,
     metadataFailures,
