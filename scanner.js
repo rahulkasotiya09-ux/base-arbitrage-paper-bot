@@ -346,8 +346,13 @@ try {
     if (Number(token.liquidityUsd ?? 0) > 0 &&
         token?.symbol && token?.address && Number.isInteger(token.decimals) &&
         !Object.prototype.hasOwnProperty.call(cfg.tokens, token.symbol)) {
-      discoveredTokens[token.symbol] = {
-        address: ethers.getAddress(token.address),
+      // Symbols are not unique on-chain. Key discovered assets by symbol + address
+      // so unrelated contracts sharing a ticker cannot overwrite one another.
+      const tokenAddress = ethers.getAddress(token.address);
+      const tokenKey = `${token.symbol}#${tokenAddress.slice(2, 8).toLowerCase()}`;
+      discoveredTokens[tokenKey] = {
+        symbol: String(token.symbol),
+        address: tokenAddress,
         decimals: token.decimals,
         discoveryOnly: false,
         newlyDiscovered: true,
