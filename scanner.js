@@ -154,9 +154,28 @@ const quoteEndpointStats = quoteRpcUrls.map((url, index) => {
     totalLatencyMs: 0, maxLatencyMs: 0, failureKinds: {} };
 });
 const quoteEndpointCooldownUntil = quoteRpcUrls.map(() => 0);
+const quoteEndpointHealthWindows = quoteRpcUrls.map(() => []);
+const RPC_ENDPOINT_HEALTH_WINDOW_MS = Number(process.env.RPC_ENDPOINT_HEALTH_WINDOW_MS ?? 30000);
+const RPC_ENDPOINT_FAILURE_RATIO = Number(process.env.RPC_ENDPOINT_FAILURE_RATIO ?? 0.08);
+const RPC_ENDPOINT_HEALTH_MIN_SAMPLES = Number(process.env.RPC_ENDPOINT_HEALTH_MIN_SAMPLES ?? 20);
+function recordQuoteEndpointHealth(index, healthy) {
+  const now = Date.now();
+  const window = quoteEndpointHealthWindows[index];
+  window.push({ at: now, healthy });
+  while (window.length && now - window[0].at > RPC_ENDPOINT_HEALTH_WINDOW_MS) window.shift();
+  if (window.length < RPC_ENDPOINT_HEALTH_MIN_SAMPLES) return;
+  const failures = window.reduce((count, sample) => count + (sample.healthy ? 0 : 1), 0);
+  if (failures / window.length >= RPC_ENDPOINT_FAILURE_RATIO) {
+    quoteEndpointCooldownUntil[index] = Math.max(
+      quoteEndpointCooldownUntil[index], now + Math.max(RPC_ENDPOINT_COOLDOWN_MS, 15000)
+    );
+    quoteRetryStats.circuitBreaks++;
+    quoteEndpointHealthWindows[index].length = 0;
+  }
+}
 const RPC_ENDPOINT_COOLDOWN_MS = Number(process.env.RPC_ENDPOINT_COOLDOWN_MS ?? 8000);
 const RPC_VENUE_COOLDOWN_MS = Number(process.env.RPC_VENUE_COOLDOWN_MS ?? 8000);
-const quoteRetryStats = { retries: 0, recovered: 0, exhausted: 0, skippedCoolingEndpoints: 0, skippedVenueCoolingEndpoints: 0 };
+const quoteRetryStats = { retries: 0, recovered: 0, exhausted: 0, skippedCoolingEndpoints: 0, skippedVenueCoolingEndpoints: 0, circuitBreaks: 0 };
 // Isolate venue-specific RPC faults: an endpoint can be healthy for V2 while
 // repeatedly failing V3/Slipstream eth_call requests. Keep one endpoint eligible
 // per venue whenever possible so discovery coverage is never disabled.
@@ -545,12 +564,12 @@ async function quote(venue, tokenIn, tokenOut, amountIn, fee, blockTag) {
       }
       const elapsed = Date.now() - startedAt;
       endpointStats.successes++;
+      recordQuoteEndpointHealth(providerIndex, true);
       endpointStats.consecutiveTransientFailures = 0;
       quoteVenueEndpointTransientFailures.set(venueEndpointKey(venue.name, providerIndex), 0);
       quoteVenueEndpointCooldownUntil.delete(venueEndpointKey(venue.name, providerIndex));
       endpointStats.totalLatencyMs += elapsed;
       endpointStats.maxLatencyMs = Math.max(endpointStats.maxLatencyMs, elapsed);
-      quoteEndpointCooldownUntil[providerIndex] = 0;
       venueStats.successes++;
       if (attempt > 0) quoteRetryStats.recovered++;
       return result;
@@ -563,6 +582,7 @@ async function quote(venue, tokenIn, tokenOut, amountIn, fee, blockTag) {
       const baseKind = classifyQuoteError(error);
       const kind = venue.type === "slipstream" && /unexpected error/i.test(String(error?.shortMessage ?? error?.reason ?? error?.message ?? error))
         ? "slipstream_quoter_unexpected_error" : baseKind;
+      if (kind === "rpc_transient" || kind === "rpc_rate_limited") recordQuoteEndpointHealth(providerIndex, false);
       if (kind === "slipstream_quoter_unexpected_error") {
         const directionKey = `${blockTag}:${tokenIn.address.toLowerCase()}:${tokenOut.address.toLowerCase()}:${Number(fee)}`;
         slipstreamDirectionFailureCounts.set(directionKey, (slipstreamDirectionFailureCounts.get(directionKey) ?? 0) + 1);
