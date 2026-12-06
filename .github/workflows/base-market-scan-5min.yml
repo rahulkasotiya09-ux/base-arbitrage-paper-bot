@@ -150,7 +150,6 @@ jobs:
           PUBLICNODE_RPC_REQUESTS_PER_SECOND: "24"
           HTTP_DISCOVERY_CONCURRENCY: "20"
           RPC_DISCOVERY_CONCURRENCY: "4"
-          SCAN_AMOUNT_SAMPLE_LIMIT: "8"
           DISCOVERED_TOKEN_BATCHES: "2"
           ENABLE_THREE_HOP_DISCOVERY: "false"
         run: npm start
