@@ -1071,12 +1071,47 @@ async function main() {
     }
   }
 
+  // Interleave route tasks by their first-leg quote identity. The quote cache
+  // already shares identical in-flight calls, but the original nested-loop order
+  // placed many routes with the same buy leg next to each other. That caused most
+  // workers to wait on one shared promise while other independent buy legs sat
+  // queued. Round-robin scheduling starts distinct first legs earlier without
+  // removing any token, venue, fee tier, amount size, or route combination.
+  const buyLegTaskGroups = new Map();
+  for (const task of tasks) {
+    const buyLegKey = [
+      task.buy.name,
+      task.baseToken.address.toLowerCase(),
+      task.midToken.address.toLowerCase(),
+      task.amountIn.toString(),
+      feeKey(task.buyFee),
+      block
+    ].join(":");
+    if (!buyLegTaskGroups.has(buyLegKey)) buyLegTaskGroups.set(buyLegKey, []);
+    buyLegTaskGroups.get(buyLegKey).push(task);
+  }
+  const groupedTaskLists = [...buyLegTaskGroups.values()];
+  const interleavedTasks = [];
+  const maxTasksPerBuyLeg = groupedTaskLists.reduce((max, group) => Math.max(max, group.length), 0);
+  for (let round = 0; round < maxTasksPerBuyLeg; round++) {
+    for (const group of groupedTaskLists) {
+      if (round < group.length) interleavedTasks.push(group[round]);
+    }
+  }
+  tasks.splice(0, tasks.length, ...interleavedTasks);
+  console.log("Route task scheduling: " + JSON.stringify({
+    totalTasks: tasks.length,
+    uniqueBuyLegs: buyLegTaskGroups.size,
+    maxRoutesSharingBuyLeg: maxTasksPerBuyLeg,
+    scheduling: "round_robin_unique_first_legs"
+  }));
+
   const routeQuoteStartedAt = Date.now();
   let lastQuoteProgressAt = routeQuoteStartedAt;
   let lastQuoteProgressCount = 0;
-  // Every pool-qualified route is fully quoted at every configured/interpolated
-  // amount. Do not use a small-size prefilter: AMM price curves, fee tiers,
-  // rounding and tick crossings can make profitability size-dependent.
+  // Every pool-qualified route is fully quoted at every configured trade size
+  // plus the dynamic Aave maximum. Do not prefilter by amount: profitability is
+  // size-dependent across AMM curves, fees, rounding and tick crossings.
   stats.fullSizeQuoteTasks = tasks.length;
   stats.fullSizeAmountSamples = [...new Set(tasks.map(task => task.amountText))];
   stats.bestGrossSpreadSamples = [];
