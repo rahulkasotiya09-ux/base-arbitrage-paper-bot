@@ -1067,7 +1067,10 @@ async function main() {
               poolProbeStats.tasksSkippedNoPool++;
               continue;
             }
-            tasks.push({ amounts, baseToken, midName, midToken, amountText, amountIn, buy, sell, buyFee, sellFee });
+            tasks.push({
+          amounts, baseToken, midName, midToken, amountText, amountIn, buy, sell, buyFee, sellFee,
+          preflightAmountIn: parse(amountSamples[0], baseToken.decimals)
+        });
           }
         }
       }
@@ -1077,6 +1080,16 @@ async function main() {
   const routeQuoteStartedAt = Date.now();
   let lastQuoteProgressAt = routeQuoteStartedAt;
   let lastQuoteProgressCount = 0;
+  // Screen each venue-direction pair once at the smallest configured WETH size.
+  // A route with no positive gross spread at a small size cannot become an
+  // arbitrage merely by increasing size; price impact generally worsens with size.
+  // Only routes with a positive pre-premium spread receive the full amount ladder.
+  const routePreflightCache = new Map();
+  stats.prefilterRoutesChecked = 0;
+  stats.prefilterRoutesPositive = 0;
+  stats.prefilterRoutesNoGrossSpread = 0;
+  stats.prefilterQuoteFailures = 0;
+  stats.prefilterTasksSkipped = 0;
   console.log("Route-quote stage started: " + JSON.stringify({
     tasks: tasks.length, workers: SCAN_CONCURRENCY,
     providerRates: quoteProviders.map((p, i) => ({
@@ -1085,6 +1098,36 @@ async function main() {
   }));
   await runBounded(tasks, SCAN_CONCURRENCY, async task => {
     const { amounts, baseToken, midName, midToken, amountText, amountIn, buy, sell, buyFee, sellFee } = task;
+    const preflightKey = [
+      baseToken.address.toLowerCase(), midToken.address.toLowerCase(),
+      buy.name, feeKey(buyFee), sell.name, feeKey(sellFee), block
+    ].join(":");
+    let preflight = routePreflightCache.get(preflightKey);
+    if (!preflight) {
+      preflight = (async () => {
+        stats.prefilterRoutesChecked++;
+        const probeMid = await cachedQuote(buy, baseToken, midToken, task.preflightAmountIn, buyFee, block);
+        if (probeMid === null || probeMid === 0n) {
+          stats.prefilterQuoteFailures++;
+          return false;
+        }
+        const probeBase = await cachedQuote(sell, midToken, baseToken, probeMid, sellFee, block);
+        if (probeBase === null || probeBase === 0n) {
+          stats.prefilterQuoteFailures++;
+          return false;
+        }
+        const positive = probeBase > task.preflightAmountIn;
+        if (positive) stats.prefilterRoutesPositive++;
+        else stats.prefilterRoutesNoGrossSpread++;
+        return positive;
+      })();
+      routePreflightCache.set(preflightKey, preflight);
+      preflight.catch(() => routePreflightCache.delete(preflightKey));
+    }
+    if (!(await preflight)) {
+      stats.prefilterTasksSkipped++;
+      return;
+    }
     stats.routeQuotesAttempted++;
     if (stats.routeQuotesAttempted - lastQuoteProgressCount >= 500 ||
         Date.now() - lastQuoteProgressAt >= 30000) {
