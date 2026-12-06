@@ -54,9 +54,17 @@ if (!Number.isInteger(QUOTE_RPC_TIMEOUT_MS) || QUOTE_RPC_TIMEOUT_MS < 1000 || QU
   throw new Error("QUOTE_RPC_TIMEOUT_MS must be an integer between 1000 and 30000");
 }
 class RateLimitedJsonRpcProvider extends ethers.JsonRpcProvider {
-  constructor(url, chainId, options, requestsPerSecond) {
-    super(url, chainId, options);
+  constructor(url, chainId, options, requestsPerSecond, maxInFlightRequests) {
+    // ethers' default FetchRequest timeout is much longer than the scanner's
+    // quote timeout. A Promise.race alone leaves the underlying HTTP request
+    // alive and can keep Node running for minutes after the scan has finished.
+    const connection = new ethers.FetchRequest(url);
+    connection.timeout = QUOTE_RPC_TIMEOUT_MS;
+    super(connection, chainId, options);
     this.requestsPerSecond = requestsPerSecond;
+    this.maxInFlightRequests = maxInFlightRequests;
+    this.activeRequests = 0;
+    this.inFlightWaiters = [];
     this.requestIntervalMs = 1000 / requestsPerSecond;
     this.nextRequestAt = 0;
     this.requestQueue = Promise.resolve();
@@ -64,6 +72,12 @@ class RateLimitedJsonRpcProvider extends ethers.JsonRpcProvider {
     this.rpcRequestCount = 0;
   }
   async _send(payload) {
+    // Pace starts and cap simultaneous requests separately. A start-rate limit
+    // alone can still leave dozens of slow dRPC calls in flight at once.
+    if (this.activeRequests >= this.maxInFlightRequests) {
+      await new Promise(resolve => this.inFlightWaiters.push(resolve));
+    }
+    this.activeRequests++;
     let release;
     const turn = new Promise(resolve => { release = resolve; });
     const previous = this.requestQueue;
@@ -96,12 +110,23 @@ class RateLimitedJsonRpcProvider extends ethers.JsonRpcProvider {
       ]);
     } finally {
       if (timeout) clearTimeout(timeout);
+      this.activeRequests--;
+      this.inFlightWaiters.shift()?.();
     }
   }
 }
-const quoteProviders = quoteRpcUrls.map(url =>
-  new RateLimitedJsonRpcProvider(url, cfg.chainId,
-    { staticNetwork: true, batchMaxCount: 1 }, rpcRateForUrl(url)));
+const quoteProviders = quoteRpcUrls.map(url => {
+  let host = "";
+  try { host = new URL(url).hostname.toLowerCase(); } catch {}
+  const maxInFlight = /publicnode/.test(host)
+    ? Number(process.env.PUBLICNODE_RPC_MAX_IN_FLIGHT ?? 8)
+    : /drpc/.test(host)
+      ? Number(process.env.DRPC_RPC_MAX_IN_FLIGHT ?? 4)
+      : Number(process.env.RPC_MAX_IN_FLIGHT ?? 6);
+  return new RateLimitedJsonRpcProvider(url, cfg.chainId,
+    { staticNetwork: true, batchMaxCount: 1 }, rpcRateForUrl(url),
+    Number.isInteger(maxInFlight) ? Math.max(1, Math.min(32, maxInFlight)) : 6);
+});
 // Smooth weighted round-robin: give each RPC a share proportional to its own
 // configured request rate. This prevents a 12 req/s PublicNode endpoint from
 // receiving the same share as an 18 req/s Alchemy/dRPC endpoint.
@@ -129,6 +154,8 @@ const quoteEndpointStats = quoteRpcUrls.map((url, index) => {
     totalLatencyMs: 0, maxLatencyMs: 0, failureKinds: {} };
 });
 const quoteEndpointCooldownUntil = quoteRpcUrls.map(() => 0);
+const RPC_ENDPOINT_COOLDOWN_MS = Number(process.env.RPC_ENDPOINT_COOLDOWN_MS ?? 8000);
+const RPC_VENUE_COOLDOWN_MS = Number(process.env.RPC_VENUE_COOLDOWN_MS ?? 8000);
 const quoteRetryStats = { retries: 0, recovered: 0, exhausted: 0, skippedCoolingEndpoints: 0, skippedVenueCoolingEndpoints: 0 };
 // Isolate venue-specific RPC faults: an endpoint can be healthy for V2 while
 // repeatedly failing V3/Slipstream eth_call requests. Keep one endpoint eligible
@@ -583,9 +610,9 @@ async function quote(venue, tokenIn, tokenOut, amountIn, fee, blockTag) {
         const venueKey = venueEndpointKey(venue.name, providerIndex);
         const venueFailures = (quoteVenueEndpointTransientFailures.get(venueKey) ?? 0) + 1;
         quoteVenueEndpointTransientFailures.set(venueKey, venueFailures);
-        if (venueFailures >= 3) quoteVenueEndpointCooldownUntil.set(venueKey, Date.now() + 20000);
+        if (venueFailures >= 3) quoteVenueEndpointCooldownUntil.set(venueKey, Date.now() + RPC_VENUE_COOLDOWN_MS);
         if (endpointStats.consecutiveTransientFailures >= 3) {
-          quoteEndpointCooldownUntil[providerIndex] = Date.now() + 20000;
+          quoteEndpointCooldownUntil[providerIndex] = Date.now() + RPC_ENDPOINT_COOLDOWN_MS;
         }
       } else {
         quoteVenueEndpointTransientFailures.set(venueEndpointKey(venue.name, providerIndex), 0);
