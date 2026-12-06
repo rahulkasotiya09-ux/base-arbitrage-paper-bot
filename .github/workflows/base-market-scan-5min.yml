@@ -136,7 +136,13 @@ jobs:
           SCAN_CONCURRENCY: "16"
           POOL_PROBE_CONCURRENCY: "4"
           DEXSCREENER_REQUESTS_PER_SECOND: "4"
-          QUOTE_RPC_TIMEOUT_MS: "5000"
+          QUOTE_RPC_TIMEOUT_MS: "8000"
+          # Bound in-flight RPC calls as well as request starts; this prevents
+          # slow dRPC requests from accumulating and starving quote workers.
+          DRPC_RPC_MAX_IN_FLIGHT: "3"
+          PUBLICNODE_RPC_MAX_IN_FLIGHT: "8"
+          RPC_ENDPOINT_COOLDOWN_MS: "8000"
+          RPC_VENUE_COOLDOWN_MS: "8000"
           # Quote traffic is distributed across independent endpoints; each provider
           # has its own limiter and unhealthy endpoints can be bypassed.
           RPC_REQUESTS_PER_SECOND: "6"
