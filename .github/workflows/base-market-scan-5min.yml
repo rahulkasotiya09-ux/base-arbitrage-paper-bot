@@ -88,10 +88,27 @@ jobs:
           BASE_RPC_URL: ${{ secrets.BASE_FORK_RPC_URL || 'https://base-rpc.publicnode.com' }}
         run: forge test --threads 1 --fork-url "$BASE_RPC_URL" -vvv
 
-  scan-and-execute:
-    # Run the scheduled/manual production scan directly; code changes are validated
-    # by the separate validate job on push/PR.
+  scan-preflight:
+    # Lightweight per-scan syntax gate; full Foundry/fork security tests run on pushes/PRs.
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout main source
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Install bot dependencies
+        run: npm install --omit=dev --no-audit --no-fund
+      - name: Validate JavaScript
+        run: npm run check
+
+  scan-and-execute:
+    # Require the lightweight per-scan syntax gate; full security tests remain on push/PR.
+    needs: scan-preflight
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.scan-preflight.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
