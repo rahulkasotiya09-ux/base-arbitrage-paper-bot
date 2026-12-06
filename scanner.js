@@ -388,30 +388,13 @@ const parse = (n, d) => ethers.parseUnits(String(n), d);
 // only four points can skip the profitable interval, so preserve all configured
 // sizes even when this adds quote work. No profit or execution filter is relaxed.
 function adaptiveAmountSamples(amounts) {
-  const sorted = [...new Set(amounts.map(String))]
+  // Evaluate every explicitly configured trade size plus the dynamic Aave
+  // maximum. Do not add interpolated midpoints: they multiply every token /
+  // venue / fee-tier route task without being part of the user's configured
+  // size ladder. No configured size is capped or discarded.
+  return [...new Set(amounts.map(String))]
     .filter(value => Number.isFinite(Number(value)) && Number(value) > 0)
     .sort((a, b) => Number(a) - Number(b));
-  // Add a geometric midpoint between every adjacent configured size. Price
-  // impact makes the best trade size non-linear: a profitable interval can sit
-  // between the old fixed samples. Geometric spacing is appropriate because
-  // the configured ladder spans orders of magnitude. Keep original samples
-  // unchanged and deduplicate the interpolated values.
-  const interpolated = [];
-  for (let i = 0; i + 1 < sorted.length; i++) {
-    const lower = Number(sorted[i]);
-    const upper = Number(sorted[i + 1]);
-    if (!(upper > lower) || upper / lower < 1.25) continue;
-    const midpoint = Math.sqrt(lower * upper);
-    if (Number.isFinite(midpoint) && midpoint > lower && midpoint < upper) {
-      interpolated.push(midpoint.toFixed(18).replace(/0+$/, "").replace(/\.$/, ""));
-    }
-  }
-  const expanded = [...new Set([...sorted, ...interpolated])]
-    .sort((a, b) => Number(a) - Number(b));
-  // Never discard configured or interpolated trade sizes. A profitable interval
-  // can exist between samples, so every size is quoted rather than selected by
-  // a fixed sample cap. The Aave maximum is also retained as a liquidity boundary.
-  return expanded;
 }
 
 const quoteFailureKinds = Object.create(null);
