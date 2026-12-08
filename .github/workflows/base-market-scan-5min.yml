@@ -152,23 +152,23 @@ jobs:
           RUN_ONCE: "true"
           SLIPPAGE_BPS: "30"
           GAS_BUFFER_BPS: "20000"
-          SCAN_CONCURRENCY: "24"
-          POOL_PROBE_CONCURRENCY: "8"
+          SCAN_CONCURRENCY: "40"
+          POOL_PROBE_CONCURRENCY: "12"
           DEXSCREENER_REQUESTS_PER_SECOND: "4"
           QUOTE_RPC_TIMEOUT_MS: "5000"
           # Bound in-flight RPC calls as well as request starts; this prevents
           # slow dRPC requests from accumulating and starving quote workers.
-          DRPC_RPC_MAX_IN_FLIGHT: "2"
+          DRPC_RPC_MAX_IN_FLIGHT: "6"
           PUBLICNODE_RPC_MAX_IN_FLIGHT: "8"
           RPC_ENDPOINT_COOLDOWN_MS: "8000"
           RPC_VENUE_COOLDOWN_MS: "8000"
           # Quote traffic is distributed across independent endpoints; each provider
           # has its own limiter and unhealthy endpoints can be bypassed.
-          RPC_REQUESTS_PER_SECOND: "2"
-          ALCHEMY_RPC_REQUESTS_PER_SECOND: "16"
-          PUBLICNODE_RPC_REQUESTS_PER_SECOND: "16"
-          HTTP_DISCOVERY_CONCURRENCY: "20"
-          RPC_DISCOVERY_CONCURRENCY: "4"
+          RPC_REQUESTS_PER_SECOND: "8"
+          ALCHEMY_RPC_REQUESTS_PER_SECOND: "18"
+          PUBLICNODE_RPC_REQUESTS_PER_SECOND: "12"
+          HTTP_DISCOVERY_CONCURRENCY: "24"
+          RPC_DISCOVERY_CONCURRENCY: "8"
           DISCOVERED_TOKEN_BATCHES: "2"
           ENABLE_THREE_HOP_DISCOVERY: "false"
         run: npm start
