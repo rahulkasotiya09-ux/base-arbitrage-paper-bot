@@ -110,7 +110,7 @@ jobs:
     needs: scan-preflight
     if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.scan-preflight.result == 'success'
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 12
     steps:
       - name: Checkout bot source
         uses: actions/checkout@v4
@@ -131,7 +131,7 @@ jobs:
       - name: Diagnose deployed executor with raw RPC calls
         env:
           RPC_URL: ${{ secrets.ALCHEMY_RPC_URL || secrets.BASE_RPC_URL || 'https://mainnet.base.org' }}
-          RPC_FALLBACK_URLS: ${{ secrets.DRPC_RPC_URL || '' }},${{ secrets.ALCHEMY_RPC_URL || '' }},https://base-rpc.publicnode.com
+          RPC_FALLBACK_URLS: ${{ secrets.DRPC_RPC_URL || '' }},${{ secrets.ALCHEMY_RPC_URL || '' }},https://base-rpc.publicnode.com,https://base.llamarpc.com
           EXECUTOR_ADDRESS: ${{ vars.EXECUTOR_ADDRESS || '0x0918B32Cb90974E2fB52498b94d7Ce8bEB9C5215' }}
           EXECUTOR_CODE_HASH: ${{ vars.EXECUTOR_CODE_HASH || '0xec504e17932a7c3f149fc1abf80ccfc94e2aa89dbc7ea6bb4a68185231d9bc9b' }}
         run: node diagnose-executor.js
@@ -152,21 +152,22 @@ jobs:
           RUN_ONCE: "true"
           SLIPPAGE_BPS: "30"
           GAS_BUFFER_BPS: "20000"
-          SCAN_CONCURRENCY: "40"
+          SCAN_CONCURRENCY: "100"
           POOL_PROBE_CONCURRENCY: "12"
           DEXSCREENER_REQUESTS_PER_SECOND: "4"
           QUOTE_RPC_TIMEOUT_MS: "5000"
           # Bound in-flight RPC calls as well as request starts; this prevents
           # slow dRPC requests from accumulating and starving quote workers.
           DRPC_RPC_MAX_IN_FLIGHT: "6"
-          PUBLICNODE_RPC_MAX_IN_FLIGHT: "8"
+          PUBLICNODE_RPC_MAX_IN_FLIGHT: "10"
+          RPC_MAX_IN_FLIGHT: "10"
           RPC_ENDPOINT_COOLDOWN_MS: "8000"
           RPC_VENUE_COOLDOWN_MS: "8000"
           # Quote traffic is distributed across independent endpoints; each provider
           # has its own limiter and unhealthy endpoints can be bypassed.
           RPC_REQUESTS_PER_SECOND: "8"
           ALCHEMY_RPC_REQUESTS_PER_SECOND: "18"
-          PUBLICNODE_RPC_REQUESTS_PER_SECOND: "12"
+          PUBLICNODE_RPC_REQUESTS_PER_SECOND: "16"
           HTTP_DISCOVERY_CONCURRENCY: "24"
           RPC_DISCOVERY_CONCURRENCY: "8"
           DISCOVERED_TOKEN_BATCHES: "4"
