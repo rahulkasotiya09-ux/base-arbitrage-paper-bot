@@ -110,7 +110,7 @@ jobs:
     needs: scan-preflight
     if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.scan-preflight.result == 'success'
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 15
     steps:
       - name: Checkout bot source
         uses: actions/checkout@v4
@@ -153,13 +153,13 @@ jobs:
           SLIPPAGE_BPS: "30"
           GAS_BUFFER_BPS: "20000"
           SCAN_CONCURRENCY: "100"
-          POOL_PROBE_CONCURRENCY: "12"
-          DEXSCREENER_REQUESTS_PER_SECOND: "4"
-          QUOTE_RPC_TIMEOUT_MS: "5000"
+          POOL_PROBE_CONCURRENCY: "16"
+          DEXSCREENER_REQUESTS_PER_SECOND: "6"
+          QUOTE_RPC_TIMEOUT_MS: "4000"
           # Bound in-flight RPC calls as well as request starts; this prevents
           # slow dRPC requests from accumulating and starving quote workers.
           DRPC_RPC_MAX_IN_FLIGHT: "6"
-          PUBLICNODE_RPC_MAX_IN_FLIGHT: "10"
+          PUBLICNODE_RPC_MAX_IN_FLIGHT: "16"
           RPC_MAX_IN_FLIGHT: "10"
           RPC_ENDPOINT_COOLDOWN_MS: "8000"
           RPC_VENUE_COOLDOWN_MS: "8000"
@@ -167,7 +167,7 @@ jobs:
           # has its own limiter and unhealthy endpoints can be bypassed.
           RPC_REQUESTS_PER_SECOND: "8"
           ALCHEMY_RPC_REQUESTS_PER_SECOND: "18"
-          PUBLICNODE_RPC_REQUESTS_PER_SECOND: "16"
+          PUBLICNODE_RPC_REQUESTS_PER_SECOND: "24"
           HTTP_DISCOVERY_CONCURRENCY: "24"
           RPC_DISCOVERY_CONCURRENCY: "8"
           DISCOVERED_TOKEN_BATCHES: "4"
