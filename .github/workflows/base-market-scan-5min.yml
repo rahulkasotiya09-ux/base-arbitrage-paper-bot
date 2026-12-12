@@ -110,7 +110,7 @@ jobs:
     needs: scan-preflight
     if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.scan-preflight.result == 'success'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - name: Checkout bot source
         uses: actions/checkout@v4
@@ -170,7 +170,7 @@ jobs:
           PUBLICNODE_RPC_REQUESTS_PER_SECOND: "3"
           HTTP_DISCOVERY_CONCURRENCY: "24"
           RPC_DISCOVERY_CONCURRENCY: "8"
-          DISCOVERED_TOKEN_BATCHES: "4"
+          DISCOVERED_TOKEN_BATCHES: "20"
           ENABLE_THREE_HOP_DISCOVERY: "false"
         run: npm start
 
