@@ -971,25 +971,10 @@ async function main() {
               // of repeating getPool for every candidate amount.
               slipstreamPoolCache.set(cacheKey, Promise.resolve(poolAddress));
             }
-            // V3-family factories can retain pools with no initialized price or
-            // active liquidity. Preflight those pools once before creating thousands
-            // of amount/route quote tasks. If a fork's state ABI differs, keep the
-            // pool eligible and let the exact quoter decide (coverage is preserved).
-            if (exists && (venue.type === "v3" || venue.type === "slipstream")) {
-              try {
-                const clPool = new ethers.Contract(poolAddress, CL_POOL_STATE_ABI, quoteProviders[endpoint]);
-                const [slot0, activeLiquidity] = await Promise.all([
-                  clPool.slot0({ blockTag: block }),
-                  clPool.liquidity({ blockTag: block })
-                ]);
-                exists = (slot0.sqrtPriceX96 ?? slot0[0]) !== 0n && activeLiquidity > 0n;
-                if (!exists) poolProbeStats.inactiveConcentratedPools =
-                  (poolProbeStats.inactiveConcentratedPools ?? 0) + 1;
-              } catch (stateError) {
-                poolProbeStats.concentratedPoolStateUnknown =
-                  (poolProbeStats.concentratedPoolStateUnknown ?? 0) + 1;
-              }
-            }
+            // Factory existence is the cheap prefilter. Avoid two extra state RPC
+            // calls for every concentrated pool here: the exact V3/Slipstream
+            // quoter is authoritative and rejects uninitialized/zero-liquidity
+            // pools. This keeps discovery from spending minutes on redundant reads.
           }
           authoritative = true;
           break;
