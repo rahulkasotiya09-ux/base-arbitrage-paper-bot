@@ -138,7 +138,7 @@ jobs:
 
       - name: Scan and guarded execution
         env:
-          RPC_URL: ${{ secrets.ALCHEMY_RPC_URL || secrets.BASE_RPC_URL || 'https://mainnet.base.org' }}
+          RPC_URL: ${{ secrets.ALCHEMY_RPC_URL || secrets.BASE_RPC_URL || 'https://base-rpc.publicnode.com' }}
           RPC_FALLBACK_URLS: ${{ secrets.DRPC_RPC_URL || '' }},${{ secrets.ALCHEMY_RPC_URL || '' }},https://base-rpc.publicnode.com,https://base.llamarpc.com
           EXECUTOR_ADDRESS: ${{ vars.EXECUTOR_ADDRESS || '0x0918B32Cb90974E2fB52498b94d7Ce8bEB9C5215' }}
           EXECUTOR_CODE_HASH: ${{ vars.EXECUTOR_CODE_HASH || '0xec504e17932a7c3f149fc1abf80ccfc94e2aa89dbc7ea6bb4a68185231d9bc9b' }}
