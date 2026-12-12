@@ -46,7 +46,9 @@ function rpcRateForUrl(url) {
   let host = "";
   try { host = new URL(url).hostname.toLowerCase(); } catch {}
   const configured = /alchemy/.test(host) ? ALCHEMY_RPC_RATE
-    : /publicnode/.test(host) ? PUBLICNODE_RPC_RATE : DEFAULT_RPC_RATE;
+    : /publicnode/.test(host) ? PUBLICNODE_RPC_RATE
+    : /llama|1rpc|blastapi|drpc/.test(host) ? Number(process.env.PUBLIC_RPC_REQUESTS_PER_SECOND ?? 3)
+    : DEFAULT_RPC_RATE;
   return Number.isFinite(configured) ? Math.max(1, Math.min(100, configured)) : 8;
 }
 const QUOTE_RPC_TIMEOUT_MS = Number(process.env.QUOTE_RPC_TIMEOUT_MS ?? 8000);
